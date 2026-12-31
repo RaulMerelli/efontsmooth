@@ -2,6 +2,8 @@
 
 eFontSmooth brings system-wide font smoothing to OS/2 for the first time, with broad font format support and faster TrueType rendering in our benchmarks.
 
+[Download eFontSmooth 0.1 beta for ArcaOS (ZIP)](https://github.com/RaulMerelli/efontsmooth/releases/latest/download/efontsmooth.zip)
+
 ![ArcaOS desktop with the Computer and Network folders open](docs/desktop.png)
 
 *eFontSmooth is active system-wide. Menus, window titles, icon labels and window text are set to 8-point Droid Sans.*
@@ -28,8 +30,6 @@ System-wide font smoothing works with the font drivers already installed on your
 eFontSmooth runs on a font engine library built from scratch. The library is still a work in progress, written in portable C90 with Chromium as the target for rendering speed and quality.
 
 The original eFontSmooth code is available under the [MIT License](LICENSE). Bundled third-party components retain their own licenses.
-
-[Download eFontSmooth 0.1 beta for ArcaOS (ZIP)](https://github.com/RaulMerelli/efontsmooth/releases/latest/download/efontsmooth.zip)
 
 ## Documents
 
