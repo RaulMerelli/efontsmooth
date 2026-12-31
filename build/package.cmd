@@ -7,8 +7,10 @@ for %%F in (INSTALL.CMD UNINSTALL.CMD EFSSETUP.CMD LICENSE THIRD-PARTY-NOTICES.m
 )
 xcopy "licenses\*" "dist\licenses\" /E /I /Y >nul
 if errorlevel 1 exit /b 1
-xcopy "library\font-engine\fontengine\reader\eot_mtx\*" "dist\source\eot_mtx\" /E /I /Y >nul
-if errorlevel 1 exit /b 1
+if not defined GITHUB_ACTIONS (
+    xcopy "library\font-engine\fontengine\reader\eot_mtx\*" "dist\source\eot_mtx\" /E /I /Y >nul
+    if errorlevel 1 exit /b 1
+)
 copy /y "docs\INSTALL.md" "dist\README.TXT" >nul || exit /b 1
 copy /y "docs\IFI.md" "dist\IFI.md" >nul || exit /b 1
 type nul > "_build\dist-sums.txt"

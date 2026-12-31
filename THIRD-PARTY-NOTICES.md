@@ -20,10 +20,9 @@ Original copyright and license notices are preserved in the source files.
 
 ## Corresponding source
 
-**EOT/MTX reader.** The binary distribution includes the reader source and
-local changes under `source/eot_mtx`, licensed under the Mozilla Public
-License 2.0. The project source tree contains the complete build and
-integration sources.
+**EOT/MTX reader.** The [reader source, including local changes](library/font-engine/fontengine/reader/eot_mtx)
+is available under the Mozilla Public License 2.0. Locally built packages also
+include a copy under `source/eot_mtx`.
 
 **Open Watcom.** The hook links the Watcom runtime. The bundled tools, headers
 and libraries match the [official stable binary distribution](https://openwatcom.org/ftp/source/ow_portable_v2_stable.zip).

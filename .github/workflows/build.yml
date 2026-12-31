@@ -29,15 +29,26 @@ jobs:
         shell: python
         run: |
           import hashlib
+          import os
           import pathlib
           import zipfile
           dist = pathlib.Path("dist")
+          reader = "library/font-engine/fontengine/reader/eot_mtx"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          source_url = f"https://github.com/{repo}/tree/{sha}/{reader}"
+          notices = dist / "THIRD-PARTY-NOTICES.md"
+          contents = notices.read_text(encoding="utf-8")
+          assert contents.count(f"({reader})") == 1
+          notices.write_text(contents.replace(f"({reader})", f"({source_url})"), encoding="utf-8")
           with zipfile.ZipFile("efontsmooth.zip", "w", zipfile.ZIP_DEFLATED) as archive:
               for path in sorted(dist.rglob("*")):
                   if path.is_file():
                       archive.write(path, path.relative_to(dist))
           with zipfile.ZipFile("efontsmooth.zip") as archive:
               assert archive.testzip() is None
+              assert not any(name.startswith("source/eot_mtx/") for name in archive.namelist())
+              assert source_url.encode() in archive.read("THIRD-PARTY-NOTICES.md")
               for name in ("INSTALL.CMD", "UNINSTALL.CMD", "EFSSETUP.CMD", "README.TXT", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                   assert archive.read(name), name
               hashes = dict(line.split()[::-1] for line in archive.read("SHA256SUMS").decode().splitlines())
