@@ -29,6 +29,8 @@ eFontSmooth runs on a font engine library built from scratch. The library is sti
 
 The original eFontSmooth code is available under the [MIT License](LICENSE). Bundled third-party components retain their own licenses.
 
+[Download eFontSmooth 0.1 beta for ArcaOS (ZIP)](https://github.com/RaulMerelli/efontsmooth/releases/latest/download/efontsmooth.zip)
+
 ## Documents
 
 [Build instructions](docs/BUILD.md) · [Installation](docs/INSTALL.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)

@@ -1,0 +1,69 @@
+name: Build ArcaOS package
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build desktop smoothing
+        shell: cmd
+        run: build.cmd
+      - name: Build optional IFI driver
+        shell: cmd
+        run: build.cmd ifi
+      - name: Package and verify both DLLs
+        shell: python
+        run: |
+          import hashlib
+          import pathlib
+          import zipfile
+          dist = pathlib.Path("dist")
+          with zipfile.ZipFile("efontsmooth.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+              for path in sorted(dist.rglob("*")):
+                  if path.is_file():
+                      archive.write(path, path.relative_to(dist))
+          with zipfile.ZipFile("efontsmooth.zip") as archive:
+              assert archive.testzip() is None
+              for name in ("INSTALL.CMD", "UNINSTALL.CMD", "EFSSETUP.CMD", "README.TXT", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+                  assert archive.read(name), name
+              hashes = dict(line.split()[::-1] for line in archive.read("SHA256SUMS").decode().splitlines())
+              for name in ("efontsm.dll", "efontifi.dll"):
+                  assert hashlib.sha256(archive.read(name)).hexdigest() == hashes[name].lower(), name
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arcaos-package
+          path: efontsmooth.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arcaos-package
+      - name: Publish verified package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ci-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" efontsmooth.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "eFontSmooth 0.1 beta (build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT})" \
+            --notes "Includes desktop smoothing and the optional IFI driver. See README.TXT in the package for installation instructions."
