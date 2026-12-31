@@ -1,0 +1,29 @@
+format os2 lx dll initinstance terminstance
+name dist/efontsm.dll
+option map=_build/efontsm.map
+libpath toolchain/watcom/lib386
+libpath toolchain/watcom/lib386/os2
+file _build/obj/a00.obj
+file _build/obj/a01.obj
+file _build/obj/a02.obj
+file _build/obj/a03.obj
+file _build/obj/a04.obj
+@_build/engine-link.rsp
+export OS2_PM_DRV_ENABLE=OS2_PM_DRV_ENABLE
+export OS2_PM_DRV_ENABLE_LEVELS=_OS2_PM_DRV_ENABLE_LEVELS
+export OS2_PM_DRV_RING_LEVELS=_OS2_PM_DRV_RING_LEVELS
+export EfsHookCalls=EfsHookCalls
+export EfsSmoothedCalls=EfsSmoothedCalls
+export EfsSetEnabled=EfsSetEnabled
+export EfsTraceSet=EfsTraceSet
+import Gre32Entry4 PMGRE.64
+import Gre32Entry5 PMGRE.65
+import Gre32Entry6 PMGRE.66
+import Gre32Entry7 PMGRE.67
+import Gre32Entry9 PMGRE.69
+segment EFS_SHARED shared readwrite
+library toolchain/watcom/lib386/os2/clib3r.lib
+library toolchain/watcom/lib386/os2/os2386.lib
+library toolchain/watcom/lib386/math387r.lib
+library toolchain/watcom/lib386/os2/emu387.lib
+option eliminate

@@ -1,0 +1,20 @@
+format os2 lx dll initinstance terminstance
+name dist/efontifi.dll
+option start=EfsIfiInitialize
+option map=_build/ifi/efontifi.map
+option nodefaultlibs
+file _build/ifi/driver.obj
+file _build/ifi/runtime.obj
+file _build/ifi/streams.obj
+@_build/ifi/engine-link.rsp
+export FONT_DRIVER_DISPATCH_TABLE.1=_EfsIfiDriverHeader
+import EfsSSAllocMem PMGRE.106
+import EfsSSFreeMem PMGRE.107
+segment type data shared
+libpath toolchain/watcom/lib386
+libpath toolchain/watcom/lib386/os2
+library toolchain/watcom/lib386/os2/clib3r.lib
+library toolchain/watcom/lib386/os2/os2386.lib
+library toolchain/watcom/lib386/math387r.lib
+library toolchain/watcom/lib386/os2/emu387.lib
+option eliminate
