@@ -198,7 +198,9 @@ static int parse_names(const SfntDirectory *directory, const SfntTable *table, S
             memmove(decoded, decoded + 1, (units - 1u) * sizeof(uint16_t));
             --units;
         }
-        if (units == 0u)
+        /* A mislabeled Macintosh record can decode to a leading NUL.
+           Keep looking for a usable name in the other platform records. */
+        if (units == 0u || decoded[0] == 0u)
             continue;
         memcpy(target, decoded, (size_t)units * sizeof(*target));
         *target_length = (uint16_t)units;

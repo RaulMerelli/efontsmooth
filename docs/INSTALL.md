@@ -1,4 +1,4 @@
-# eFontSmooth 0.2 beta for ArcaOS
+# eFontSmooth 0.3 for ArcaOS
 
 Extract the release ZIP into a directory on ArcaOS. Keep that directory for
 uninstallation.

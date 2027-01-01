@@ -17,6 +17,8 @@ paths for these formats:
 | PC Screen Font (PSF1 and PSF2) | Use the `.psfu` extension in ArcaOS |
 | Windows FNT and FON | Bitmap strikes and collection resources |
 
+Native OS/2 FON, OFM and combined fonts (CMB) use the ArcaOS font drivers.
+
 Content recognition and validation use the font engine. Each collection face
 retains its own public family and style names. Internal face identities keep
 selection exact when several faces share a file.

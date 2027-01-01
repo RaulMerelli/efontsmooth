@@ -37,6 +37,15 @@ static FontEngineStatus gasp_read(const SfntDirectory *directory, uint16_t *out_
         const uint16_t maximum = gasp_be16(bytes + 4u + index * 4u);
         const uint16_t behavior = gasp_be16(bytes + 6u + index * 4u);
         const uint16_t allowed = version == 0u ? 0x0003u : 0x000fu;
+        /* Some Windows 98 fonts end a version-zero table with an empty
+           record. Keep the preceding ranges and leave larger sizes unset. */
+        if (version == 0u && index > 0u && index + 1u == count &&
+            maximum == 0u && behavior == 0u) {
+            *out_version = version;
+            *out_count = (uint16_t)index;
+            *out_table = bytes;
+            return FONT_ENGINE_OK;
+        }
         if ((index != 0u && maximum <= previous) || (behavior & (uint16_t)~allowed) != 0u)
             return FONT_ENGINE_INVALID_FONT;
         previous = maximum;
@@ -105,5 +114,5 @@ FontEngineStatus font_engine_sfnt_gasp_behavior(const FontEngineSfntView *view, 
             return FONT_ENGINE_OK;
         }
     }
-    return FONT_ENGINE_INVALID_FONT;
+    return FONT_ENGINE_NOT_FOUND;
 }

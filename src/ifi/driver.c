@@ -25,7 +25,7 @@ typedef struct {
  FontEngineFaceInfo info; FontEngineFont *metricsFont; uint64_t primaryFace;
  EfsIfiMetrics metrics; uint16_t key[12]; char fullFamily[128],fullFace[128];
  ULONG rasterDefault,rasterDefaultUnicode;
- ULONG sourceIndex,sfntOffset,hasFnt,fntDefault,fntDefaultUnicode,fntFirst,fntLast,fntBreak;
+ ULONG sourceIndex,sfntOffset,hasFnt,fntCodePage,fntDefault,fntDefaultUnicode,fntFirst,fntLast,fntBreak;
  ULONG fntHeight,fntAscent,fntLeading,fntExternal,fntPoints,fntDpiX,fntDpiY,fntFixed,fntAverage,fntMaximum;
 } EfsIfiFace;
 typedef struct EfsIfiFile {
@@ -142,7 +142,7 @@ static FontEngineFont *resolve(EfsIfiFile *f,EfsIfiFace *face,double em)
  request.families=&family; request.family_count=1; request.em_size=em;
  request.weight=face->info.weight; request.width=face->info.width; request.style=face->info.style;
  if(face->coordinates) { request.variation_axes=face->coordinates->axis; request.variation_axis_count=face->coordinates->count; }
- request.code_page=850;
+ request.code_page=face->hasFnt?face->fntCodePage:850;
  request.flags=FONT_ENGINE_FONT_NO_OPTIONAL_LIGATURES|FONT_ENGINE_FONT_NO_SYNTHETIC_WEIGHT;
  if(api->resolve_font(f->engine,&request,&font)!=FONT_ENGINE_OK) return 0;
  return font;
@@ -192,19 +192,21 @@ static int fnt_metadata(EfsIfiFile *f,EfsIfiFace *face)
  if(view) {
    memset(&info,0,sizeof(info)); info.struct_size=sizeof(info); info.version=FONT_ENGINE_READER_ABI_VERSION;
    if(reader->windows_fnt_info(view,&info)==FONT_ENGINE_OK && info.pixel_height==round_unit(face->info.units_per_em)) {
+     /* SYMBOL_CHARSET strikes use CP_SYMBOL even on a CP850 desktop. */
+     face->fntCodePage=info.character_set==2?42:850;
      face->hasFnt=1; face->fntDefault=info.default_codepoint; face->fntFirst=65535; face->fntLast=0;
      face->fntHeight=info.pixel_height; face->fntAscent=info.ascent; face->fntFixed=info.fixed_width;
      face->fntPoints=le16(payload+68); face->fntDpiY=le16(payload+70); face->fntDpiX=le16(payload+72);
      face->fntLeading=le16(payload+76); face->fntExternal=le16(payload+78);
      face->fntAverage=le16(payload+91); face->fntMaximum=le16(payload+93);
      for(code=info.first_codepoint;code<=info.last_codepoint;++code) {
-       scalar=font_engine_windows_fnt_codepoint(info.character_set,850,code);
+       scalar=font_engine_windows_fnt_codepoint(info.character_set,face->fntCodePage,code);
        if(scalar>65535) continue;
        if(scalar<face->fntFirst) face->fntFirst=scalar;
        if(scalar>face->fntLast) face->fntLast=scalar;
      }
-     face->fntBreak=font_engine_windows_fnt_codepoint(info.character_set,850,info.break_codepoint);
-     face->fntDefaultUnicode=font_engine_windows_fnt_codepoint(info.character_set,850,info.default_codepoint);
+     face->fntBreak=font_engine_windows_fnt_codepoint(info.character_set,face->fntCodePage,info.break_codepoint);
+     face->fntDefaultUnicode=font_engine_windows_fnt_codepoint(info.character_set,face->fntCodePage,info.default_codepoint);
      found=1;
    }
    reader->close_windows_fnt(view);
@@ -519,6 +521,7 @@ static LONG load_file(const char *path)
    properties.flags=FONT_ENGINE_FACE_HAS_FAMILY; properties.family=face->key; properties.family_length=8;
    if(api->set_face_properties(f->engine,1,i,&properties)!=FONT_ENGINE_OK) { release_file(f); return -1; }
    ++f->faceCount;
+   fnt_metadata(f,face);
    face->metricsFont=resolve(f,face,face->info.units_per_em);
    if(!face->metricsFont) { release_file(f); return -1; }
    memset(&selected,0,sizeof(selected)); selected.struct_size=sizeof(selected); selected.version=FONT_ENGINE_ABI_VERSION;
@@ -537,7 +540,6 @@ static LONG load_file(const char *path)
        }
      }
    }
-   fnt_metadata(f,face);
    fill_metrics(f,face);
  }
  if(!f->faceCount || !add_named_faces(f)) { release_file(f); return -1; }

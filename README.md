@@ -2,7 +2,7 @@
 
 eFontSmooth brings system-wide font smoothing to OS/2 for the first time, with broad font format support and faster TrueType rendering in our benchmarks.
 
-[Download eFontSmooth 0.2 beta for ArcaOS (ZIP)](https://github.com/RaulMerelli/efontsmooth/releases/latest/download/efontsmooth.zip)
+[Download eFontSmooth 0.3 for ArcaOS (ZIP)](https://github.com/RaulMerelli/efontsmooth/releases/latest/download/efontsmooth.zip)
 
 ![ArcaOS desktop with the Computer and Network folders open](docs/desktop.png)
 

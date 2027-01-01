@@ -87,17 +87,6 @@ static int is_font_directory_type_name(const unsigned char *bytes, uint32_t tabl
                                  font_dir_name, sizeof(font_dir_name));
 }
 
-static const WindowsFonResource *find_font_resource(
-    const FontEngineWindowsFonView *view, uint32_t resource_id)
-{
-    uint32_t index;
-    for (index = 0u; index < view->resource_count; ++index) {
-        if (view->resources[index].resource_id == resource_id)
-            return &view->resources[index];
-    }
-    return 0;
-}
-
 static int skip_directory_string(const unsigned char *directory, uint32_t directory_size,
                                  uint32_t *position)
 {
@@ -111,18 +100,6 @@ static int skip_directory_string(const unsigned char *directory, uint32_t direct
     return 1;
 }
 
-static int font_directory_metrics_match(const unsigned char *directory_header,
-                                        const unsigned char *font_header)
-{
-    return memcmp(directory_header, font_header, 6u) == 0 &&
-           /* Localized FON files can retain the original FONTDIR charset.
-              Decode with the FONT resource's charset; its validated metrics
-              and glyph data remain authoritative. Other metrics must agree. */
-           memcmp(directory_header + 66u, font_header + 66u, 19u) == 0 &&
-           memcmp(directory_header + 86u, font_header + 86u, 11u) == 0 &&
-           memcmp(directory_header + 99u, font_header + 99u, 2u) == 0;
-}
-
 static int validate_font_directory(const FontEngineWindowsFonView *view)
 {
     const unsigned char *directory = view->bytes + view->directory_offset;
@@ -130,20 +107,18 @@ static int validate_font_directory(const FontEngineWindowsFonView *view)
     uint32_t position = 2u;
     uint32_t font_count;
     uint32_t index;
-    uint32_t seen_count = 0u;
-    uint32_t *seen;
+    unsigned char *seen;
 
     if (view->directory_count != 1u || directory_size < 2u)
         return 0;
     font_count = read_le16(directory);
-    if (font_count != view->resource_count || font_count == 0u)
+    if (font_count != view->resource_count || font_count == 0u ||
+        font_count > (directory_size - 2u) / WINDOWS_FON_DIR_ENTRY_BYTES)
         return 0;
-    seen = (uint32_t *)calloc(font_count, sizeof(*seen));
+    seen = (unsigned char *)calloc(view->resource_count, sizeof(*seen));
     if (seen == 0)
         return -1;
     for (index = 0u; index < font_count; ++index) {
-        const WindowsFonResource *font_resource;
-        const unsigned char *font;
         uint32_t resource_id;
         uint32_t ordinal_index;
         if (!range_fits(position, WINDOWS_FON_DIR_ENTRY_BYTES, directory_size)) {
@@ -152,23 +127,21 @@ static int validate_font_directory(const FontEngineWindowsFonView *view)
         }
         resource_id = read_le16(directory + position);
         position += 2u;
-        font_resource = find_font_resource(view, resource_id);
-        if (font_resource == 0 || font_resource->size < WINDOWS_FON_DIR_ENTRY_HEADER_BYTES) {
+        /* Some MS Serif files assign the same ID to two different sizes.
+           Match each occurrence to one physical resource. */
+        for (ordinal_index = 0u; ordinal_index < view->resource_count; ++ordinal_index) {
+            if (!seen[ordinal_index] && view->resources[ordinal_index].resource_id == resource_id)
+                break;
+        }
+        if (ordinal_index == view->resource_count ||
+            view->resources[ordinal_index].size < WINDOWS_FON_DIR_ENTRY_HEADER_BYTES) {
             free(seen);
             return 0;
         }
-        for (ordinal_index = 0u; ordinal_index < seen_count; ++ordinal_index) {
-            if (seen[ordinal_index] == resource_id) {
-                free(seen);
-                return 0;
-            }
-        }
-        seen[seen_count++] = resource_id;
-        font = view->bytes + font_resource->offset;
-        if (!font_directory_metrics_match(directory + position, font)) {
-            free(seen);
-            return 0;
-        }
+        seen[ordinal_index] = 1u;
+        /* FONTDIR identifies the strike by resource ID. Its cached FNT
+           header can predate conversion or replacement of that strike.
+           The FNT reader validates and uses the actual FONT payload. */
         position += WINDOWS_FON_DIR_ENTRY_HEADER_BYTES;
         if (!skip_directory_string(directory, directory_size, &position) ||
             !skip_directory_string(directory, directory_size, &position)) {
