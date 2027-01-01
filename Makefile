@@ -2,6 +2,7 @@
 CC = toolchain\watcom\binnt\wcc386.exe
 LD = toolchain\watcom\binnt\wlink.exe
 AR = toolchain\watcom\binnt\wlib.exe
+ENGINE_EXTRA_FLAGS = -fi"library\font-engine\port\os2\fmin_fmax.h"
 
 all: .SYMBOLIC package
 

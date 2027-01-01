@@ -214,7 +214,8 @@ static int parse_names(const SfntDirectory *directory, const SfntTable *table, S
     return 1;
 }
 
-int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_info)
+int fe_sfnt_catalog_info(const SfntDirectory *directory, const SfntDirectory *layout,
+                         int measure_advances, SfntFontInfo *out_info)
 {
     const SfntTable *head;
     const SfntTable *maxp;
@@ -242,31 +243,31 @@ int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_in
     SfntFontInfo parsed;
     const unsigned char *bytes;
 
-    if (directory == 0 || out_info == 0 || directory->bytes == 0)
+    if (directory == 0 || layout == 0 || out_info == 0 || directory->bytes == 0)
         return 0;
     head = fe_sfnt_directory_find(directory, TAG('h', 'e', 'a', 'd'));
     maxp = fe_sfnt_directory_find(directory, TAG('m', 'a', 'x', 'p'));
     hhea = fe_sfnt_directory_find(directory, TAG('h', 'h', 'e', 'a'));
-    hmtx = fe_sfnt_directory_find(directory, TAG('h', 'm', 't', 'x'));
+    hmtx = fe_sfnt_directory_find(measure_advances ? directory : layout, TAG('h', 'm', 't', 'x'));
     name = fe_sfnt_directory_find(directory, TAG('n', 'a', 'm', 'e'));
     cmap = fe_sfnt_directory_find(directory, TAG('c', 'm', 'a', 'p'));
     os2 = fe_sfnt_directory_find(directory, TAG('O', 'S', '/', '2'));
     post = fe_sfnt_directory_find(directory, TAG('p', 'o', 's', 't'));
-    glyf = fe_sfnt_directory_find(directory, TAG('g', 'l', 'y', 'f'));
-    loca = fe_sfnt_directory_find(directory, TAG('l', 'o', 'c', 'a'));
-    cff = fe_sfnt_directory_find(directory, TAG('C', 'F', 'F', ' '));
-    cff2 = fe_sfnt_directory_find(directory, TAG('C', 'F', 'F', '2'));
-    fvar = fe_sfnt_directory_find(directory, TAG('f', 'v', 'a', 'r'));
-    colr = fe_sfnt_directory_find(directory, TAG('C', 'O', 'L', 'R'));
-    cpal = fe_sfnt_directory_find(directory, TAG('C', 'P', 'A', 'L'));
-    svg = fe_sfnt_directory_find(directory, TAG('S', 'V', 'G', ' '));
-    cbdt = fe_sfnt_directory_find(directory, TAG('C', 'B', 'D', 'T'));
-    cblc = fe_sfnt_directory_find(directory, TAG('C', 'B', 'L', 'C'));
-    sbix = fe_sfnt_directory_find(directory, TAG('s', 'b', 'i', 'x'));
-    ebdt = fe_sfnt_directory_find(directory, TAG('E', 'B', 'D', 'T'));
-    eblc = fe_sfnt_directory_find(directory, TAG('E', 'B', 'L', 'C'));
-    bloc = fe_sfnt_directory_find(directory, TAG('b', 'l', 'o', 'c'));
-    bdat = fe_sfnt_directory_find(directory, TAG('b', 'd', 'a', 't'));
+    glyf = fe_sfnt_directory_find(layout, TAG('g', 'l', 'y', 'f'));
+    loca = fe_sfnt_directory_find(layout, TAG('l', 'o', 'c', 'a'));
+    cff = fe_sfnt_directory_find(layout, TAG('C', 'F', 'F', ' '));
+    cff2 = fe_sfnt_directory_find(layout, TAG('C', 'F', 'F', '2'));
+    fvar = fe_sfnt_directory_find(layout, TAG('f', 'v', 'a', 'r'));
+    colr = fe_sfnt_directory_find(layout, TAG('C', 'O', 'L', 'R'));
+    cpal = fe_sfnt_directory_find(layout, TAG('C', 'P', 'A', 'L'));
+    svg = fe_sfnt_directory_find(layout, TAG('S', 'V', 'G', ' '));
+    cbdt = fe_sfnt_directory_find(layout, TAG('C', 'B', 'D', 'T'));
+    cblc = fe_sfnt_directory_find(layout, TAG('C', 'B', 'L', 'C'));
+    sbix = fe_sfnt_directory_find(layout, TAG('s', 'b', 'i', 'x'));
+    ebdt = fe_sfnt_directory_find(layout, TAG('E', 'B', 'D', 'T'));
+    eblc = fe_sfnt_directory_find(layout, TAG('E', 'B', 'L', 'C'));
+    bloc = fe_sfnt_directory_find(layout, TAG('b', 'l', 'o', 'c'));
+    bdat = fe_sfnt_directory_find(layout, TAG('b', 'd', 'a', 't'));
     if (head == 0 || maxp == 0 || hhea == 0 || hmtx == 0 || name == 0 || cmap == 0 || head->length < 54u ||
         maxp->length < 6u || hhea->length < 36u || name->length < 6u || cmap->length < 4u)
         return 0;
@@ -301,7 +302,7 @@ int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_in
                            (uint32_t)(parsed.glyph_count - parsed.horizontal_metric_count) * 2u)
         return 0;
 
-    {
+    if (measure_advances) {
         uint32_t metric;
         uint32_t advance_sum = 0u;
         for (metric = 0u; metric < parsed.horizontal_metric_count; ++metric) {
@@ -311,6 +312,10 @@ int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_in
                 parsed.maximum_advance = advance;
         }
         parsed.average_advance = (uint16_t)(advance_sum / parsed.horizontal_metric_count);
+    } else {
+        /* Catalog consumers use hhea and OS/2 for font-wide widths. Validate
+           the size of hmtx above without reading each individual advance. */
+        parsed.maximum_advance = be16(bytes + hhea->offset + 10u);
     }
     if (os2 != 0 && os2->length >= 30u) {
         const uint16_t version = be16(bytes + os2->offset);
@@ -376,6 +381,11 @@ int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_in
         parsed.flags |= FE_SFNT_INFO_METADATA_ONLY;
     *out_info = parsed;
     return 1;
+}
+
+int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_info)
+{
+    return fe_sfnt_catalog_info(directory, directory, 1, out_info);
 }
 
 int fe_sfnt_advance_for_glyph(const SfntDirectory *directory, const SfntFontInfo *info, uint32_t glyph,

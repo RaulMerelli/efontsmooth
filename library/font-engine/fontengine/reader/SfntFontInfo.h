@@ -2,6 +2,7 @@
 #define FE_SFNT_FONT_INFO_H
 
 #include "fontengine/reader/SfntDirectory.h"
+#include "fontengine/abi/FontEngineSfntReaderAbi.h"
 
 #define FE_SFNT_NAME_CAPACITY 256u
 
@@ -70,6 +71,13 @@ typedef struct SfntFontInfo {
     uint16_t postscript_name[FE_SFNT_NAME_CAPACITY];
 } SfntFontInfo;
 
+void font_engine_copy_sfnt_info(const SfntFontInfo *source, FontEngineSfntInfo *out_info);
+
+/* Catalog-only callers may pack the metadata payloads into a smaller buffer.
+   Outline offsets, lengths and optional table presence come from layout.
+   Rendering requires a full view with a single coordinate space. */
+int fe_sfnt_catalog_info(const SfntDirectory *directory, const SfntDirectory *layout,
+                         int measure_advances, SfntFontInfo *out_info);
 int fe_sfnt_font_info_parse(const SfntDirectory *directory, SfntFontInfo *out_info);
 int fe_sfnt_cmap_select(const SfntDirectory *directory, const SfntTable *cmap,
                          SfntFontInfo *out_info);

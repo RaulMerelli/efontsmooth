@@ -266,12 +266,6 @@ FontEngineStatus font_engine_resolve_font(
                 font_engine_release_font(engine, font);
                 return status;
             }
-            font->gsub_plan_status =
-                font_engine_sfnt_view_gsub_plan_init(font->sfnt_view, 0x6c61746eu, 0u, &font->gsub_plan);
-            font->gpos_plan_status =
-                font_engine_sfnt_view_gpos_plan_init(font->sfnt_view, 0x6c61746eu, 0u, &font->gpos_plan);
-            if (font->gpos_plan_status == FONT_ENGINE_OK)
-                font_engine_gpos_plan_set_device_size(font, &font->gpos_plan);
         } else if (font->source_kind == FONT_ENGINE_SOURCE_BDF) {
             const FontEngineReaderAbi *reader =
                 font_engine_reader_get_abi(FONT_ENGINE_READER_ABI_VERSION);

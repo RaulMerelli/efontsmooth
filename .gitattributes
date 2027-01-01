@@ -1,0 +1,2 @@
+# Preserve the bundled Open Watcom distribution byte for byte on checkout.
+toolchain/watcom/** -text

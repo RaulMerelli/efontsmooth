@@ -1,9 +1,12 @@
 #include "ifi_contract.h"
+#include "ttc_catalog.h"
 #include "fontengine/abi/FontEngineAbi.h"
 #include "fontengine/abi/FontEngineReaderAbi.h"
 #include "fontengine/core/FontEnginePfmCodepage.h"
+#include "fontengine/core/FontEngineSourceCache.h"
 #include <string.h>
 #include <math.h>
+#include "../named_instance.h"
 #include <stddef.h>
 #include <setjmp.h>
 
@@ -18,15 +21,19 @@ void efs_ifi_release_allocations(void);
 #define EFS_IFI_MAX_SOURCE (64UL*1024UL*1024UL)
 #define EFS_IFI_MAX_FACES 256
 typedef struct {
+ EfsCoordinates *coordinates;
  FontEngineFaceInfo info; FontEngineFont *metricsFont; uint64_t primaryFace;
  EfsIfiMetrics metrics; uint16_t key[12]; char fullFamily[128],fullFace[128];
+ ULONG rasterDefault,rasterDefaultUnicode;
  ULONG sourceIndex,sfntOffset,hasFnt,fntDefault,fntDefaultUnicode,fntFirst,fntLast,fntBreak;
  ULONG fntHeight,fntAscent,fntLeading,fntExternal,fntPoints,fntDpiX,fntDpiY,fntFixed,fntAverage,fntMaximum;
 } EfsIfiFace;
 typedef struct EfsIfiFile {
  struct EfsIfiFile *next;
  ULONG used,refs,active,lastUse; BYTE *bytes; ULONG length;
+ ULONG catalogSize; FDATE catalogDate; FTIME catalogTime;
  FontEngineHostAbi host; FontEngine *engine;
+ FontEngineSourceBlob *sourceBlob;
  EfsIfiFace *faces; ULONG faceCount; char path[CCHMAXPATH];
 } EfsIfiFile;
 
@@ -88,13 +95,17 @@ static void sleep_file(EfsIfiFile *f)
    }
    api->destroy(f->engine);
  }
- f->engine=0; efs_ifi_free(f->bytes); f->bytes=0;
+ f->engine=0;
+ if(f->sourceBlob) font_engine_core_release_source_blob(f->sourceBlob);
+ else efs_ifi_free(f->bytes);
+ f->sourceBlob=0; f->bytes=0;
 }
 static void release_file(EfsIfiFile *f)
 {
  EfsIfiFile **link=&files;
  while(*link && *link!=f) link=&(*link)->next;
  if(*link) *link=f->next;
+ { ULONG i; for(i=0;i<f->faceCount;++i) efs_ifi_free(f->faces[i].coordinates); }
  sleep_file(f); efs_ifi_free(f->faces); efs_ifi_free(f);
 }
 static void trim_files(EfsIfiFile *keep,ULONG limit)
@@ -110,13 +121,18 @@ static void trim_files(EfsIfiFile *keep,ULONG limit)
    sleep_file(oldest);
  }
 }
+static void catalog_name(char *out,size_t cap,const uint16_t *value,ULONG n)
+{
+ ULONG i;
+ if(n>=cap) n=cap-1;
+ for(i=0;i<n;++i) out[i]=value[i]<128?(char)value[i]:'?';
+ out[n]=0;
+}
 static int name(EfsIfiFile *f,ULONG index,FontEngineNameKind kind,char *text,ULONG capacity)
 {
- uint16_t buffer[256]; uint32_t n=0,i;
+ uint16_t buffer[256]; uint32_t n=0;
  if(api->source_face_name(f->engine,1,index,kind,buffer,256,&n)!=FONT_ENGINE_OK || !n) return 0;
- if(n>=capacity) n=capacity-1;
- for(i=0;i<n;++i) text[i]=buffer[i]<128?(char)buffer[i]:'?';
- text[n]=0; return 1;
+ catalog_name(text,capacity,buffer,n); return 1;
 }
 static FontEngineFont *resolve(EfsIfiFile *f,EfsIfiFace *face,double em)
 {
@@ -125,6 +141,7 @@ static FontEngineFont *resolve(EfsIfiFile *f,EfsIfiFace *face,double em)
  request.struct_size=sizeof(request); request.version=FONT_ENGINE_ABI_VERSION;
  request.families=&family; request.family_count=1; request.em_size=em;
  request.weight=face->info.weight; request.width=face->info.width; request.style=face->info.style;
+ if(face->coordinates) { request.variation_axes=face->coordinates->axis; request.variation_axis_count=face->coordinates->count; }
  request.code_page=850;
  request.flags=FONT_ENGINE_FONT_NO_OPTIONAL_LIGATURES|FONT_ENGINE_FONT_NO_SYNTHETIC_WEIGHT;
  if(api->resolve_font(f->engine,&request,&font)!=FONT_ENGINE_OK) return 0;
@@ -139,7 +156,7 @@ static int glyph(EfsIfiFile *f,EfsIfiFace *face,FontEngineFont *font,ULONG code,
    if(status==FONT_ENGINE_OK) { memset(out,0,sizeof(*out)); out->face_identity=face->primaryFace; out->glyph_id=id; return 1; }
    if(status!=FONT_ENGINE_UNSUPPORTED) {
      memset(out,0,sizeof(*out)); out->face_identity=face->primaryFace;
-     if(face->hasFnt) out->glyph_id=face->fntDefault;
+     out->glyph_id=face->hasFnt?face->fntDefault:face->rasterDefault;
      return status==FONT_ENGINE_NOT_FOUND && face->primaryFace!=0;
    }
  }
@@ -148,7 +165,7 @@ static int glyph(EfsIfiFile *f,EfsIfiFace *face,FontEngineFont *font,ULONG code,
  if(api->shape_unicode(f->engine,font,&scalar,1,0,&run)==FONT_ENGINE_OK && run.glyph_count==1) return 1;
  /* Missing/control characters have the face's .notdef glyph, not a substitute family. */
  memset(out,0,sizeof(*out)); out->face_identity=face->primaryFace;
- if(face->hasFnt) out->glyph_id=face->fntDefault;
+ out->glyph_id=face->hasFnt?face->fntDefault:face->rasterDefault;
  return face->primaryFace!=0;
 }
 static LONG round_unit(double x) { return (LONG)(x<0?x-0.5:x+0.5); }
@@ -201,6 +218,8 @@ static int sfnt_metrics(EfsIfiFile *f,EfsIfiFace *face,FontEngineSfntInfo *info)
  const BYTE *bytes=f->bytes; ULONG length=f->length; int ok=0;
  if(!reader || !(face->info.flags&FONT_ENGINE_FACE_INFO_OUTLINE)) return 0;
  if(f->length>=36 && f->bytes[34]==0x4c && f->bytes[35]==0x50) {
+   memset(info,0,sizeof(*info)); info->struct_size=sizeof(*info); info->version=FONT_ENGINE_READER_ABI_VERSION;
+   if(font_engine_resolved_eot_sfnt_info(face->metricsFont,info)==FONT_ENGINE_OK) return 1;
    if(reader->specialized.eot.open(bytes,length,&eot)!=FONT_ENGINE_OK) return 0;
    memset(&embedded,0,sizeof(embedded)); embedded.struct_size=sizeof(embedded); embedded.version=FONT_ENGINE_READER_ABI_VERSION;
    if(reader->specialized.eot.info(eot,&embedded)!=FONT_ENGINE_OK) { reader->specialized.eot.close(eot); return 0; }
@@ -212,18 +231,16 @@ static int sfnt_metrics(EfsIfiFile *f,EfsIfiFace *face,FontEngineSfntInfo *info)
  }
  if(eot) reader->specialized.eot.close(eot); return ok;
 }
-static void fill_metrics(EfsIfiFile *f,EfsIfiFace *face)
+static void fill_metrics_data(EfsIfiFile *f,EfsIfiFace *face,const FontEngineMetrics *fm,
+                              const BYTE *os2,const BYTE *hhea,const BYTE *post)
 {
- EfsIfiMetrics *m=&face->metrics; FontEngineMetrics fm; FontEngineSfntInfo sfnt; int hasSfnt=0;
- const BYTE *os2=table(f,face,"OS/2",78),*head=table(f,face,"head",54),*hhea=table(f,face,"hhea",36),*post=table(f,face,"post",16);
+ EfsIfiMetrics *m=&face->metrics; FontEngineSfntInfo sfnt; int hasSfnt=0;
  memset(m,0,sizeof(*m));
  strncpy(m->family,face->fullFamily,31); strncpy(m->face,face->fullFace,31); strcpy(m->glyphlist,"UNICODE");
  m->emHeight=m->emX=m->emY=round_unit(face->info.units_per_em);
- memset(&fm,0,sizeof(fm)); fm.struct_size=sizeof(fm); fm.version=FONT_ENGINE_ABI_VERSION;
- api->font_metrics(f->engine,face->metricsFont,&fm);
- m->xHeight=round_unit(fm.x_height); m->maxAsc=round_unit(fm.ascent); m->maxDesc=round_unit(fm.descent);
+ m->xHeight=round_unit(fm->x_height); m->maxAsc=round_unit(fm->ascent); m->maxDesc=round_unit(fm->descent);
  if(os2) { m->maxAsc=be16(os2+74); m->maxDesc=be16(os2+76); }
- m->lowerAsc=round_unit(fm.ascent); m->lowerDesc=round_unit(fm.descent);
+ m->lowerAsc=round_unit(fm->ascent); m->lowerDesc=round_unit(fm->descent);
  m->baselineExtent=m->maxAsc+m->maxDesc; m->internalLeading=m->baselineExtent-m->emHeight;
  m->averageWidth=os2?signed16(os2+2):m->emHeight/2;
  m->maxAdvance=hhea?be16(hhea+10):m->emHeight; m->emAdvance=-1;
@@ -234,8 +251,8 @@ static void fill_metrics(EfsIfiFile *f,EfsIfiFace *face)
  m->last=65535; m->breakGlyph=32; m->nominalSize=120; m->minSize=10; m->maxSize=10000;
  if(os2) m->last=be16(os2+66);
  m->type=0x40; m->definition=(face->info.flags&FONT_ENGINE_FACE_INFO_OUTLINE)?1:0; m->selection=face->info.style?0x8000:0;
- m->underlineSize=round_unit(fm.underline_thickness); m->underlinePosition=round_unit(fm.underline_position);
- m->strikeSize=round_unit(fm.strike_thickness); m->strikePosition=round_unit(fm.strike_position);
+ m->underlineSize=round_unit(fm->underline_thickness); m->underlinePosition=round_unit(fm->underline_position);
+ m->strikeSize=round_unit(fm->strike_thickness); m->strikePosition=round_unit(fm->strike_position);
  m->metricsLength=sizeof(*m);
  if(os2) {
    m->subXSize=signed16(os2+10); m->subYSize=signed16(os2+12); m->subXOffset=signed16(os2+14); m->subYOffset=signed16(os2+16);
@@ -249,6 +266,7 @@ static void fill_metrics(EfsIfiFile *f,EfsIfiFace *face)
    /* In IFI 2.1 these are target DPI, not design units. Zero asks GRE to
       derive DPI and point sizes for the display's native bitmap strike. */
    m->emX=m->emY=0;
+   m->defaultGlyph=face->rasterDefaultUnicode;
    if(face->hasFnt) {
      m->first=face->fntFirst; m->last=face->fntLast; m->breakGlyph=face->fntBreak; m->defaultGlyph=face->fntDefaultUnicode;
    }
@@ -260,11 +278,15 @@ static void fill_metrics(EfsIfiFile *f,EfsIfiFace *face)
  }
  if((!os2 || !hhea) && !hasSfnt) {
    FontEngineGlyph g; FontEngineGlyphMetrics gm; ULONG code,count=0; double sum=0; LONG max=0;
-   for(code=32;code<127;++code) {
-     if(!glyph(f,face,face->metricsFont,code,&g)) continue;
-     memset(&gm,0,sizeof(gm)); gm.struct_size=sizeof(gm); gm.version=FONT_ENGINE_ABI_VERSION;
-     if(api->glyph_metrics(f->engine,face->metricsFont,g.face_identity,g.glyph_id,&gm)!=FONT_ENGINE_OK) continue;
-     sum+=gm.advance_x; ++count; if(round_unit(gm.advance_x)>max) max=round_unit(gm.advance_x);
+   /* Native raster strikes with both widths in their header only need M
+      for emAdvance. The two sampled widths would be overwritten below. */
+   if(m->definition || !face->hasFnt || !face->fntAverage || !face->fntMaximum) {
+     for(code=32;code<127;++code) {
+       if(!glyph(f,face,face->metricsFont,code,&g)) continue;
+       memset(&gm,0,sizeof(gm)); gm.struct_size=sizeof(gm); gm.version=FONT_ENGINE_ABI_VERSION;
+       if(api->glyph_metrics(f->engine,face->metricsFont,g.face_identity,g.glyph_id,&gm)!=FONT_ENGINE_OK) continue;
+       sum+=gm.advance_x; ++count; if(round_unit(gm.advance_x)>max) max=round_unit(gm.advance_x);
+     }
    }
    if(!os2 && count) m->averageWidth=round_unit(sum/count);
    if(!hhea && max) m->maxAdvance=max;
@@ -292,22 +314,101 @@ static void fill_metrics(EfsIfiFile *f,EfsIfiFace *face)
    }
  }
 }
+static void fill_metrics(EfsIfiFile *f,EfsIfiFace *face)
+{
+ FontEngineMetrics fm;
+ memset(&fm,0,sizeof(fm)); fm.struct_size=sizeof(fm); fm.version=FONT_ENGINE_ABI_VERSION;
+ api->font_metrics(f->engine,face->metricsFont,&fm);
+ fill_metrics_data(f,face,&fm,table(f,face,"OS/2",78),table(f,face,"hhea",36),table(f,face,"post",16));
+}
+/* PSF console fonts have no embedded family name. */
+static int psf_signature(const BYTE *p)
+{
+ return (p[0]==0x36 && p[1]==0x04) || be32(p)==0x72b54a86UL;
+}
+
+static void bitmap_names(EfsIfiFile *file,EfsIfiFace *face)
+{
+ const char *start,*end;
+ size_t length;
+ if(psf_signature(file->bytes)) {
+   start=strrchr(file->path,'\\');
+   start=start?start+1:file->path;
+   end=strrchr(start,'.');
+   length=end?(size_t)(end-start):strlen(start);
+ } else if(!memcmp(file->bytes,"STARTFONT",9) && face->fullFamily[0]=='-') {
+   /* XLFD starts with -foundry-family-. Use its family field in PM. */
+   start=strchr(face->fullFamily+1,'-');
+   if(!start) return;
+   ++start;
+   end=strchr(start,'-');
+   if(!end) return;
+   length=(size_t)(end-start);
+ } else return;
+ if(!length || length>=sizeof(face->fullFamily)) return;
+ memmove(face->fullFamily,start,length);
+ face->fullFamily[length]=0;
+ strcpy(face->fullFace,face->fullFamily);
+}
 /* Signature gate only; the engine validates every container and face. */
 static int accepted_source(const BYTE *p,ULONG n)
 {
  if(n<12) return 0;
  return be32(p)==0x00010000UL || !memcmp(p,"true",4) || !memcmp(p,"OTTO",4) ||
+   !memcmp(p,"STARTFONT ",10) || be32(p)==0x01666370UL || psf_signature(p) ||
+   !memcmp(p,"%!PS-",5) || !memcmp(p,"%!FontType1-",12) || (p[0]==0x80 && p[1]==1) ||
    !memcmp(p,"ttcf",4) || !memcmp(p,"wOFF",4) || !memcmp(p,"wOF2",4) ||
    (p[0]==0 && (p[1]==1 || p[1]==2 || p[1]==3)) ||
    (p[0]=='M' && p[1]=='Z') || (p[0]=='N' && p[1]=='E') ||
    (n>=36 && p[34]==0x4c && p[35]==0x50);
 }
-static int read_file(EfsIfiFile *f)
+static void resolver_key(EfsIfiFace *face,ULONG i)
+{
+   ULONG j;
+   face->key[0]='I'; face->key[1]='F'; face->key[2]='I'; face->key[3]=':';
+   for(j=0;j<4;++j) face->key[4+j]="0123456789ABCDEF"[(i>>(12-j*4))&15];
+}
+
+static int catalog_face(void *context,ULONG count,ULONG index,const FontEngineCachedFace *source,
+                        const BYTE *os2,const BYTE *hhea,const BYTE *post)
+{
+ EfsIfiFile *f=context;
+ EfsIfiFace *face;
+ FontEngineMetrics fm=source->sfnt_metrics;
+ if(!index) {
+   f->faces=efs_ifi_calloc(count,sizeof(*f->faces));
+   if(!f->faces) return 0;
+ }
+ face=f->faces+index; face->sourceIndex=index; face->info=source->info;
+ catalog_name(face->fullFamily,sizeof(face->fullFamily),source->family,source->family_length);
+ if(source->full_name_length) catalog_name(face->fullFace,sizeof(face->fullFace),source->full_name,source->full_name_length);
+ else strcpy(face->fullFace,face->fullFamily);
+ resolver_key(face,index);
+ fm.ascent=face->info.ascent; fm.descent=fabs(face->info.descent);
+ fm.underline_position=fabs(fm.underline_position); fm.strike_position=fabs(fm.strike_position);
+ fill_metrics_data(f,face,&fm,os2,hhea,post);
+ ++f->faceCount;
+ return 1;
+}
+
+static int read_file(EfsIfiFile *f,int catalog)
 {
  ULONG result,action,got; HFILE h; FILESTATUS3 status; BYTE header[36];
  if(DosOpen(f->path,&h,&action,0,FILE_NORMAL,OPEN_ACTION_OPEN_IF_EXISTS,OPEN_ACCESS_READONLY|OPEN_SHARE_DENYNONE,0)) return 0;
  if(DosRead(h,header,sizeof(header),&got) || got!=sizeof(header) || !accepted_source(header,got)) { DosClose(h); return 0; }
  if(DosQueryFileInfo(h,FIL_STANDARD,&status,sizeof(status)) || status.cbFile<sizeof(header) || status.cbFile>EFS_IFI_MAX_SOURCE) { DosClose(h); return 0; }
+ if(f->catalogSize && (status.cbFile!=f->catalogSize ||
+    memcmp(&status.fdateLastWrite,&f->catalogDate,sizeof(FDATE)) ||
+    memcmp(&status.ftimeLastWrite,&f->catalogTime,sizeof(FTIME)))) { DosClose(h); return 0; }
+ if(catalog && (!memcmp(header,"ttcf",4) || !memcmp(header,"OTTO",4) || be32(header)==0x00010000UL)) {
+   if(efs_ifi_sfnt_catalog(h,status.cbFile,header,EFS_IFI_MAX_FACES,catalog_face,f)) {
+     f->catalogSize=status.cbFile; f->catalogDate=status.fdateLastWrite; f->catalogTime=status.ftimeLastWrite;
+     DosClose(h); return 1;
+   }
+   efs_ifi_free(f->faces); f->faces=0; f->faceCount=0;
+   if(DosSetFilePtr(h,sizeof(header),FILE_BEGIN,&got)) { DosClose(h); return 0; }
+ }
+ trim_files(f,EFS_IFI_RESIDENT_FILES-1);
  f->bytes=efs_ifi_malloc(status.cbFile); f->length=status.cbFile;
  if(!f->bytes) { DosClose(h); return 0; }
  memcpy(f->bytes,header,sizeof(header));
@@ -319,13 +420,26 @@ static int read_file(EfsIfiFile *f)
  f->engine=api->create(&f->host);
  return f->engine!=0;
 }
+static FontEngineStatus count_file_faces(EfsIfiFile *f,uint32_t *count)
+{
+ const BYTE *p=f->bytes;
+ if(f->length>=36 && p[34]==0x4c && p[35]==0x50 &&
+    (le16(p)|(le16(p+2)<<16))==f->length && (p[12]&4)) {
+   /* Catalog and first resolve use the same validated MicroType Express payload. */
+   return font_engine_catalog_ifi_eot_bytes(f->engine,1,p,f->length,count);
+ }
+ return api->source_face_count(f->engine,1,count);
+}
 static int wake_file(EfsIfiFile *f)
 {
- ULONG i; uint32_t count=0; FontEngineFontInfo selected;
+ ULONG i; uint32_t count=0;
  f->lastUse=++fileClock;
  if(f->engine) return 1;
- trim_files(f,EFS_IFI_RESIDENT_FILES-1);
- if(!read_file(f) || api->source_face_count(f->engine,1,&count)!=FONT_ENGINE_OK) goto fail;
+ if(!read_file(f,0)) goto fail;
+ if(f->catalogSize) {
+   if(font_engine_catalog_sfnt_bytes(f->engine,1,f->bytes,f->length,&count)!=FONT_ENGINE_OK) goto fail;
+ } else if(count_file_faces(f,&count)!=FONT_ENGINE_OK) goto fail;
+ f->sourceBlob=font_engine_core_share_source_bytes(f->engine,1,f->bytes,f->length);
  for(i=0;i<f->faceCount;++i) {
    EfsIfiFace *face=f->faces+i; FontEngineFaceProperties properties; FontEngineFaceInfo info;
    memset(&info,0,sizeof(info)); info.struct_size=sizeof(info); info.version=FONT_ENGINE_ABI_VERSION;
@@ -334,41 +448,73 @@ static int wake_file(EfsIfiFile *f)
    memset(&properties,0,sizeof(properties)); properties.struct_size=sizeof(properties); properties.version=FONT_ENGINE_ABI_VERSION;
    properties.flags=FONT_ENGINE_FACE_HAS_FAMILY; properties.family=face->key; properties.family_length=8;
    if(api->set_face_properties(f->engine,1,face->sourceIndex,&properties)!=FONT_ENGINE_OK) goto fail;
-   face->metricsFont=resolve(f,face,face->info.units_per_em);
-   if(!face->metricsFont) goto fail;
-   memset(&selected,0,sizeof(selected)); selected.struct_size=sizeof(selected); selected.version=FONT_ENGINE_ABI_VERSION;
-   if(api->font_info(f->engine,face->metricsFont,&selected)!=FONT_ENGINE_OK || selected.matched_family_index!=0) goto fail;
-   face->primaryFace=selected.primary_face_identity;
  }
  return 1;
 fail:
  sleep_file(f); return 0;
+}
+static int add_named_faces(EfsIfiFile *f)
+{
+ ULONG physical=f->faceCount,capacity=physical,i,j,k;
+ EfsVariationDirectory dir;
+ EfsCoordinates coords;
+ char full[128];
+ for(i=0;i<physical;++i) {
+   unsigned char *decoded=0;
+   EfsIfiFace *base=f->faces+i;
+   if(!(base->info.flags&FONT_ENGINE_FACE_INFO_VARIABLE) ||
+      !efs_variations(f->bytes,f->length,base->sourceIndex,&dir,&decoded)) continue;
+   for(j=0;j<dir.instances && f->faceCount<EFS_IFI_MAX_FACES;++j) {
+     EfsIfiFace *face;
+     if(!efs_instance(&dir,j,base->fullFamily,full,sizeof(full),&coords)) continue;
+     for(k=0;k<f->faceCount;++k) if(!strnicmp(full,f->faces[k].fullFace,31)) break;
+     if(k!=f->faceCount) continue;
+     if(capacity==f->faceCount) {
+       EfsIfiFace *grown;
+       capacity*=2; if(capacity>EFS_IFI_MAX_FACES) capacity=EFS_IFI_MAX_FACES;
+       grown=efs_ifi_calloc(capacity,sizeof(*grown)); if(!grown) { free(decoded); return 0; }
+       memcpy(grown,f->faces,f->faceCount*sizeof(*grown)); efs_ifi_free(f->faces);
+       f->faces=grown; base=grown+i;
+     }
+     face=f->faces+f->faceCount++; *face=*base; face->metricsFont=0;
+     face->coordinates=efs_ifi_malloc(sizeof(coords)); if(!face->coordinates) { free(decoded); return 0; }
+     *face->coordinates=coords; strcpy(face->fullFace,full);
+     for(k=0;k<coords.count;++k) if(coords.axis[k].tag==0x77676874UL) face->info.weight=(unsigned)(coords.axis[k].value+0.5);
+     face->metricsFont=resolve(f,face,face->info.units_per_em); if(!face->metricsFont) { free(decoded); return 0; }
+     fill_metrics(f,face);
+   }
+   free(decoded);
+ }
+ return 1;
 }
 static LONG load_file(const char *path)
 {
  ULONG i,j; EfsIfiFile *f; uint32_t n=0; FontEngineFontInfo selected;
  if(!path || strlen(path)>=CCHMAXPATH) return -1;
  for(f=files;f;f=f->next) if(!stricmp(path,f->path)) { ++f->refs; f->lastUse=++fileClock; return (LONG)f; }
- trim_files(0,EFS_IFI_RESIDENT_FILES-1);
  f=efs_ifi_calloc(1,sizeof(*f)); if(!f) return -1;
  strcpy(f->path,path);
- if(!read_file(f)) { release_file(f); return -1; }
- if(!f->engine || api->source_face_count(f->engine,1,&n)!=FONT_ENGINE_OK || !n || n>EFS_IFI_MAX_FACES) { release_file(f); return -1; }
+ if(!read_file(f,1)) { release_file(f); return -1; }
+ if(f->catalogSize) goto catalogued;
+ if(!f->engine || count_file_faces(f,&n)!=FONT_ENGINE_OK || !n || n>EFS_IFI_MAX_FACES) { release_file(f); return -1; }
+ f->sourceBlob=font_engine_core_share_source_bytes(f->engine,1,f->bytes,f->length);
  f->faces=efs_ifi_calloc(n,sizeof(*f->faces)); if(!f->faces) { release_file(f); return -1; }
  for(i=0;i<n;++i) {
    EfsIfiFace *face=f->faces+f->faceCount; FontEngineFaceProperties properties;
    face->info.struct_size=sizeof(face->info); face->info.version=FONT_ENGINE_ABI_VERSION;
    if(api->source_face_info(f->engine,1,i,&face->info)!=FONT_ENGINE_OK) { release_file(f); return -1; }
    if(!(face->info.flags&(FONT_ENGINE_FACE_INFO_OUTLINE|FONT_ENGINE_FACE_INFO_BITMAP)) ||
-      (face->info.flags&(FONT_ENGINE_FACE_INFO_VARIABLE|FONT_ENGINE_FACE_INFO_COLOR|FONT_ENGINE_FACE_INFO_METADATA_ONLY))) continue;
+      (face->info.flags&FONT_ENGINE_FACE_INFO_METADATA_ONLY) ||
+      ((face->info.flags&(FONT_ENGINE_FACE_INFO_COLOR|FONT_ENGINE_FACE_INFO_VARIABLE)) &&
+       !(face->info.flags&FONT_ENGINE_FACE_INFO_OUTLINE))) continue;
    if(!(face->info.units_per_em>0 && face->info.units_per_em<=65536)) continue;
    face->sourceIndex=i; face->sfntOffset=0;
    if(!memcmp(f->bytes,"ttcf",4) && i<(f->length-12)/4) face->sfntOffset=be32(f->bytes+12+i*4);
    if(!name(f,i,FONT_ENGINE_NAME_FAMILY,face->fullFamily,sizeof(face->fullFamily))) { release_file(f); return -1; }
    if(!name(f,i,FONT_ENGINE_NAME_FULL,face->fullFace,sizeof(face->fullFace))) strcpy(face->fullFace,face->fullFamily);
+   if(face->info.flags&FONT_ENGINE_FACE_INFO_BITMAP) bitmap_names(f,face);
    /* Private resolver key isolates an exact collection face; public names stay original. */
-   face->key[0]='I'; face->key[1]='F'; face->key[2]='I'; face->key[3]=':';
-   for(j=0;j<4;++j) face->key[4+j]="0123456789ABCDEF"[(i>>(12-j*4))&15];
+   resolver_key(face,i);
    memset(&properties,0,sizeof(properties)); properties.struct_size=sizeof(properties); properties.version=FONT_ENGINE_ABI_VERSION;
    properties.flags=FONT_ENGINE_FACE_HAS_FAMILY; properties.family=face->key; properties.family_length=8;
    if(api->set_face_properties(f->engine,1,i,&properties)!=FONT_ENGINE_OK) { release_file(f); return -1; }
@@ -378,10 +524,24 @@ static LONG load_file(const char *path)
    memset(&selected,0,sizeof(selected)); selected.struct_size=sizeof(selected); selected.version=FONT_ENGINE_ABI_VERSION;
    if(api->font_info(f->engine,face->metricsFont,&selected)!=FONT_ENGINE_OK || selected.matched_family_index!=0) { release_file(f); return -1; }
    face->primaryFace=selected.primary_face_identity;
+   if(!(face->info.flags&FONT_ENGINE_FACE_INFO_OUTLINE) &&
+      (psf_signature(f->bytes) || !memcmp(f->bytes,"STARTFONT",9) || be32(f->bytes)==0x01666370UL)) {
+     /* GRE requests metrics for unmapped characters while selecting a strike. */
+     static const ULONG replacement[]={0xfffd,'?',' '};
+     FontEngineGlyph fallback;
+     for(j=0;j<sizeof(replacement)/sizeof(replacement[0]);++j) {
+       if(glyph(f,face,face->metricsFont,replacement[j],&fallback) && fallback.glyph_id) {
+         face->rasterDefault=fallback.glyph_id;
+         face->rasterDefaultUnicode=replacement[j];
+         break;
+       }
+     }
+   }
    fnt_metadata(f,face);
    fill_metrics(f,face);
  }
- if(!f->faceCount) { release_file(f); return -1; }
+ if(!f->faceCount || !add_named_faces(f)) { release_file(f); return -1; }
+catalogued:
  f->used=1; f->refs=1; f->lastUse=++fileClock; f->next=files; files=f; return (LONG)f;
 }
 static LONG query_faces(EfsIfiFile *f,EfsIfiMetrics *m,ULONG size,ULONG count,ULONG first)
@@ -400,11 +560,21 @@ static LONG query_faces(EfsIfiFile *f,EfsIfiMetrics *m,ULONG size,ULONG count,UL
 }
 static LONG open_context(EfsIfiFile *f,ULONG face)
 {
- ULONG i; EfsIfiContext *c;
+ ULONG i; EfsIfiContext *c; FontEngineFontInfo selected;
  if(!f || face>=f->faceCount) return -1;
  if(!wake_file(f)) return -1;
  for(i=0;i<EFS_IFI_CONTEXTS;++i) if(!contexts[i].used) {
    c=contexts+i; memset(c,0,sizeof(*c)); c->file=f; c->face=f->faces+face;
+   /* After eviction, resolve only the face requested by this context. */
+   if(!c->face->metricsFont) {
+     FontEngineFont *metrics=resolve(f,c->face,c->face->info.units_per_em);
+     if(!metrics) return -1;
+     memset(&selected,0,sizeof(selected)); selected.struct_size=sizeof(selected); selected.version=FONT_ENGINE_ABI_VERSION;
+     if(api->font_info(f->engine,metrics,&selected)!=FONT_ENGINE_OK || selected.matched_family_index!=0) {
+       api->release_font(f->engine,metrics); return -1;
+     }
+     c->face->metricsFont=metrics; c->face->primaryFace=selected.primary_face_identity;
+   }
    /* A fixed bitmap strike is usable immediately, including GRE calls that
       omit SetFontContext because there is no transform to set. */
    if(!(c->face->info.flags&FONT_ENGINE_FACE_INFO_OUTLINE)) {
@@ -507,7 +677,8 @@ static LONG outline(EfsIfiContext *c,FontEngineGlyph *g,BYTE *out,ULONG capacity
 static LONG char_attr(EfsIfiContext *c,EfsIfiCharAttr *attr,EfsIfiBitmapMetrics *metrics)
 {
  FontEngineGlyph g; FontEngineGlyphImageInfo image; FontEngineGlyphRenderOptions options;
- BYTE *pixels; ULONG stride,bytes,x,y; FontEngineStatus status;
+ BYTE scratch[4096],*allocated=0; const BYTE *pixels=0;
+ ULONG stride,bytes,x,y; FontEngineStatus status;
  if(!c || !attr || attr->cb<offsetof(EfsIfiCharAttr,flags)) return -1;
  /* IFI 2.1 requires the row-alignment result in CHARATTR2. Older callers
     pass the 20-byte prefix and already assume DWORD-padded rows. */
@@ -522,12 +693,23 @@ static LONG char_attr(EfsIfiContext *c,EfsIfiCharAttr *attr,EfsIfiBitmapMetrics 
     The engine's TrueType scan converter samples each row/column independently. */
  options.flags=FONT_ENGINE_RENDER_COVERAGE_A8|FONT_ENGINE_RENDER_MONOCHROME|FONT_ENGINE_RENDER_NO_ANTIALIAS;
  options.foreground_rgba=0xffffffffUL; options.palette_index=0xffffffffUL;
- status=api->glyph_image(c->file->engine,c->renderFont,g.face_identity,g.glyph_id,&options,&image,0,0);
+ /* Most desktop glyphs fit on the IFI entry stack. A cache hit can instead
+    return the engine's pixels directly, including images larger than scratch. */
+ if((attr->query&1) && attr->buffer && attr->length) {
+   status=api->glyph_image_view(c->file->engine,c->renderFont,g.face_identity,g.glyph_id,
+                                &options,&image,scratch,sizeof(scratch),&pixels);
+   if(status!=FONT_ENGINE_OK) pixels=0;
+ }
+ if(!pixels)
+   status=api->glyph_image(c->file->engine,c->renderFont,g.face_identity,g.glyph_id,&options,&image,0,0);
  if(status!=FONT_ENGINE_OK && status!=FONT_ENGINE_BUFFER_TOO_SMALL) return -1;
  if(image.width<0 || image.height<0 || image.width>4096 || image.height>4096) return -1;
- if(image.pixel_format!=FONT_ENGINE_PIXEL_COVERAGE_A8 && image.pixel_format!=FONT_ENGINE_PIXEL_RGBA8) return -1;
+ /* Color layers are composited by the engine. GRE consumes their alpha mask. */
+ if(image.pixel_format!=FONT_ENGINE_PIXEL_COVERAGE_A8 && image.pixel_format!=FONT_ENGINE_PIXEL_RGBA8 &&
+    image.pixel_format!=FONT_ENGINE_PIXEL_RGBA8_COLOR) return -1;
  if(image.stride<image.width*(image.pixel_format==FONT_ENGINE_PIXEL_COVERAGE_A8?1:4) ||
-    (ULONG)image.stride*(ULONG)image.height>image.required_bytes) return -1;
+    (image.height && (ULONG)image.stride>image.required_bytes/(ULONG)image.height) ||
+    (pixels==scratch && image.required_bytes>sizeof(scratch))) return -1;
  stride=((image.width+31)/32)*4; bytes=stride*image.height;
  if((attr->query&4) && metrics) {
    metrics->extent.cx=image.width; metrics->extent.cy=image.height; metrics->ascent=0;
@@ -537,14 +719,17 @@ static LONG char_attr(EfsIfiContext *c,EfsIfiCharAttr *attr,EfsIfiBitmapMetrics 
  if(!attr->length) return bytes;
  if(attr->length<bytes || (!attr->buffer && bytes)) return -1;
  if(!bytes) return 0;
- pixels=efs_ifi_malloc(image.required_bytes); if(!pixels) return -1;
- status=api->glyph_image(c->file->engine,c->renderFont,g.face_identity,g.glyph_id,&options,&image,pixels,image.required_bytes);
- if(status!=FONT_ENGINE_OK) { efs_ifi_free(pixels); return -1; }
+ if(!pixels) {
+   allocated=efs_ifi_malloc(image.required_bytes); if(!allocated) return -1;
+   status=api->glyph_image_view(c->file->engine,c->renderFont,g.face_identity,g.glyph_id,
+                                &options,&image,allocated,image.required_bytes,&pixels);
+   if(status!=FONT_ENGINE_OK) { efs_ifi_free(allocated); return -1; }
+ }
  memset(attr->buffer,0,bytes);
  for(y=0;y<(ULONG)image.height;++y) for(x=0;x<(ULONG)image.width;++x)
    if(pixels[y*image.stride+(image.pixel_format==FONT_ENGINE_PIXEL_COVERAGE_A8?x:x*4+3)]>=128)
      attr->buffer[y*stride+x/8]|=(BYTE)(0x80>>(x&7));
- efs_ifi_free(pixels); return bytes;
+ efs_ifi_free(allocated); return bytes;
 }
 static LONG full_faces(EfsIfiFile *f,BYTE *buffer,ULONG *length,ULONG *count,ULONG start)
 {

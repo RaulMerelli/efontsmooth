@@ -31,6 +31,11 @@ FontEngineStatus font_engine_core_read_resolved_source(FontEngine *engine, uint6
                                                               unsigned char **out_bytes,
                                                               uint32_t *out_byte_count,
                                                               FontEngineSourceBlob **out_blob);
+/* On success the cache and caller each retain a reference to the same bytes.
+   On failure the caller retains sole ownership of its original allocation. */
+FontEngineSourceBlob *font_engine_core_share_source_bytes(FontEngine *engine, uint64_t identity,
+                                                          unsigned char *bytes, uint32_t byte_count);
+void font_engine_core_release_source_blob(FontEngineSourceBlob *blob);
 void font_engine_core_release_font_source_bytes(FontEngineFont *font);
 void font_engine_core_clear_source_bytes(FontEngine *engine);
 FontEngineResolveSourceHandoff *font_engine_core_begin_resolve_source_handoff(

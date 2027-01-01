@@ -10,6 +10,7 @@
 #include <process.h>
 #include "font_engine_host.h"
 #include "font_sources.h"
+#include "named_instance.h"
 const FontEngineAbi *efs_api;
 FontEngine *efs_engine;
 
@@ -24,7 +25,7 @@ typedef struct {
     uint64_t primary;
 } FontBinding;
 typedef struct {
-    uint32_t codepoint,epoch;
+    uint32_t codepoint,epoch,foreground;
     unsigned long binding;
     double advance;
     FontEngineGlyphImageInfo info;
@@ -80,6 +81,11 @@ static int prepare_binding_work(void *arg)
     FontEngineFontRequest request;
     FontEngineFontInfo info;
     FontEngineFamily family;
+    unsigned char *decoded=0;
+    EfsVariationDirectory dir;
+    EfsCoordinates coords;
+    char full[128];
+    unsigned idx;
     b->host.struct_size=sizeof(b->host); b->host.version=FONT_ENGINE_HOST_ABI_VERSION;
     b->host.context=b; b->host.source_count=source_count; b->host.source_at=source_at;
     b->host.read_source=read_source; b->host.catalog_generation=generation;
@@ -99,6 +105,17 @@ static int prepare_binding_work(void *arg)
     request.weight=b->source.weight; request.style=b->source.italic?FONT_ENGINE_STYLE_ITALIC:FONT_ENGINE_STYLE_NORMAL;
     request.device_pixels_per_unit=1.0; request.code_page=metrics->usCodePage;
     request.point_size=metrics->sNominalPointSize/10.0; request.flags=FONT_ENGINE_FONT_NO_OPTIONAL_LIGATURES;
+    if(efs_variations(b->source.bytes,b->source.size,b->source.face_index,&dir,&decoded)) {
+        for(idx=0;idx<dir.instances;++idx) {
+            if(efs_instance(&dir,idx,metrics->szFamilyname,full,sizeof(full),&coords) &&
+               !strnicmp(full,metrics->szFacename,31)) {
+                request.variation_axes=coords.axis; request.variation_axis_count=coords.count;
+                request.flags|=FONT_ENGINE_FONT_NO_SYNTHETIC_WEIGHT;
+                break;
+            }
+        }
+    }
+    free(decoded);
     if(efs_api->resolve_font(b->engine,&request,&b->font) || !b->font) goto fail;
     memset(&info,0,sizeof(info)); info.struct_size=sizeof(info); info.version=FONT_ENGINE_ABI_VERSION;
     if(efs_api->font_info(b->engine,b->font,&info) || info.matched_family_index!=0) goto fail;
@@ -177,7 +194,7 @@ static void smooth_bitmap(CachedGlyph *entry)
     free(pixels); entry->pixels=out; info->width=w+2; info->height=h+2; info->stride=w+2;
     --info->bearing_x; ++info->bearing_y; info->required_bytes=(w+2)*(h+2);
 }
-static int glyph_on_worker(uint32_t codepoint,double em_size,int bold,FontEngineGlyphImageInfo *info,const unsigned char **pixels,double *advance)
+static int glyph_on_worker(uint32_t codepoint,double em_size,ULONG foreground,FontEngineGlyphImageInfo *info,const unsigned char **pixels,double *advance)
 {
     unsigned i,index;
     int supported=0,status;
@@ -188,11 +205,11 @@ static int glyph_on_worker(uint32_t codepoint,double em_size,int bold,FontEngine
     CachedGlyph *entry;
     unsigned char *coverage;
     LONG x,y;
-    (void)bold;
+
     if(!current || em_size!=current->native.lEmHeight) return 0;
     for(i=0;i<512;++i) {
         entry=&glyph_cache[i];
-        if(entry->binding==current->identity && entry->codepoint==codepoint) {
+        if(entry->binding==current->identity && entry->codepoint==codepoint && entry->foreground==foreground) {
             entry->epoch=cache_epoch; *info=entry->info; *pixels=entry->pixels; *advance=entry->advance; return 1;
         }
     }
@@ -208,9 +225,9 @@ static int glyph_on_worker(uint32_t codepoint,double em_size,int bold,FontEngine
     entry->info.struct_size=sizeof(entry->info); entry->info.version=FONT_ENGINE_ABI_VERSION;
     memset(&options,0,sizeof(options)); options.struct_size=sizeof(options); options.version=FONT_ENGINE_ABI_VERSION;
     options.flags=FONT_ENGINE_RENDER_GRAYSCALE|FONT_ENGINE_RENDER_COVERAGE_A8;
-    options.foreground_rgba=0x000000ffUL; options.palette_index=0xffffffffUL;
+    options.foreground_rgba=(foreground<<8)|255; options.palette_index=0xffffffffUL;
     status=efs_api->glyph_image(current->engine,current->font,glyph.face_identity,glyph.glyph_id,&options,&entry->info,0,0);
-    if(status || (entry->info.pixel_format!=FONT_ENGINE_PIXEL_COVERAGE_A8 && entry->info.pixel_format!=FONT_ENGINE_PIXEL_RGBA8) || entry->info.required_bytes>65536) return 0;
+    if(status || (entry->info.pixel_format!=FONT_ENGINE_PIXEL_COVERAGE_A8 && entry->info.pixel_format!=FONT_ENGINE_PIXEL_RGBA8 && entry->info.pixel_format!=FONT_ENGINE_PIXEL_RGBA8_COLOR) || entry->info.required_bytes>65536) return 0;
     if(entry->info.required_bytes) {
         entry->pixels=malloc(entry->info.required_bytes); if(!entry->pixels) return 0;
         status=efs_api->glyph_image(current->engine,current->font,glyph.face_identity,glyph.glyph_id,&options,&entry->info,entry->pixels,entry->info.required_bytes);
@@ -228,7 +245,8 @@ static int glyph_on_worker(uint32_t codepoint,double em_size,int bold,FontEngine
         entry->info.stride=entry->info.width; entry->info.required_bytes=entry->info.width*entry->info.height;
         entry->info.pixel_format=FONT_ENGINE_PIXEL_COVERAGE_A8;
     }
-    if(current->source.bitmap) smooth_bitmap(entry);
+    if(current->source.bitmap && entry->info.pixel_format==FONT_ENGINE_PIXEL_COVERAGE_A8) smooth_bitmap(entry);
+    entry->foreground=foreground;
     entry->binding=current->identity; entry->codepoint=codepoint; entry->epoch=cache_epoch; entry->advance=run.advance_x;
     *info=entry->info; *pixels=entry->pixels; *advance=entry->advance; return 1;
 }
@@ -241,7 +259,7 @@ static HEV glyph_ready,glyph_done;
 static TID glyph_thread;
 static volatile int worker_stop;
 static struct {
-    uint32_t codepoint; double em; int bold;
+    uint32_t codepoint; double em; ULONG foreground;
     FontEngineGlyphImageInfo *info;
     const unsigned char **pixels; double *advance;
 } glyph_job;
@@ -290,12 +308,12 @@ int efs_engine_work(int (*work)(void *),void *context)
 static int glyph_work(void *unused)
 {
     (void)unused;
-    return glyph_on_worker(glyph_job.codepoint,glyph_job.em,glyph_job.bold,
+    return glyph_on_worker(glyph_job.codepoint,glyph_job.em,glyph_job.foreground,
                            glyph_job.info,glyph_job.pixels,glyph_job.advance);
 }
-int efs_engine_glyph(uint32_t codepoint,double em_size,int bold,FontEngineGlyphImageInfo *info,const unsigned char **pixels,double *advance)
+int efs_engine_glyph(uint32_t codepoint,double em_size,ULONG foreground,FontEngineGlyphImageInfo *info,const unsigned char **pixels,double *advance)
 {
-    glyph_job.codepoint=codepoint; glyph_job.em=em_size; glyph_job.bold=bold;
+    glyph_job.codepoint=codepoint; glyph_job.em=em_size; glyph_job.foreground=foreground;
     glyph_job.info=info; glyph_job.pixels=pixels; glyph_job.advance=advance;
     return efs_engine_work(glyph_work,0);
 }
@@ -318,7 +336,7 @@ int efs_engine_smoke(const char *logfile)
     int ok=0;
     if(!log) return 0;
     if(ps && GpiQueryFontMetrics(ps,sizeof(fm),&fm) && efs_engine_select(GpiQueryDevice(ps),&fm,1,"S")) {
-        efs_engine_begin_run(); ok=efs_engine_glyph('S',fm.lEmHeight,(fm.fsSelection&FM_SEL_BOLD)!=0,&info,&pixels,&advance);
+        efs_engine_begin_run(); ok=efs_engine_glyph('S',fm.lEmHeight,0,&info,&pixels,&advance);
         if(ok) for(i=0;i<info.required_bytes;++i) if(pixels[i] && pixels[i]<255) ++partial;
         fprintf(log,"native family=%s face=%s em=%ld partial=%u\n",fm.szFamilyname,fm.szFacename,fm.lEmHeight,partial);
     }

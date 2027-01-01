@@ -1,7 +1,8 @@
 /* Shared component installer for the OS/2 binary distribution. */
 call RxFuncAdd 'SysLoadFuncs', 'RexxUtil', 'SysLoadFuncs'
 call SysLoadFuncs
-parse upper arg action component
+parse upper arg action component priority
+if priority <> '' & (action <> 'INSTALL' | component <> 'IFI' | priority <> 'FIRST') then exit 1
 if action <> 'INSTALL' & action <> 'REMOVE' then exit 1
 parse source . . script
 package = left(script,lastpos('\',script))
@@ -27,6 +28,12 @@ current = SysIni('USER',app,key)
 if current = 'ERROR:' then current = ''
 current = translate(strip(current,'T','00'x))
 exists = stream(target,'c','query exists') <> ''
+/* A pending rotation can be resumed even if a driver key was between writes. */
+if component = 'IFI' then do
+  if SysIni('USER','eFontSmooth.Setup','DriverOrder') <> 'ERROR:' then do
+    if rotateDrivers() <> 0 then return 1
+  end
+end
 if action = 'REMOVE' then do
   if current <> '' & current <> registration then do
     say 'Leaving the existing registration for' key 'in place.'
@@ -50,6 +57,7 @@ if current <> '' & current <> registration then do
 end
 if exists then do
   if sameFile(source,target) = 1 & current = registration then do
+    if component = 'IFI' then return preferDriver()
     say component 'already installed.'
     return 0
   end
@@ -88,8 +96,51 @@ if SysIni('USER',app,key,registration || '00'x) <> '' then do
   say 'Cannot write registration for' component
   return 1
 end
+if component = 'IFI' then return preferDriver()
 say component 'installed. Restart OS/2 to activate.'
 return 0
+
+/* PM tries drivers in profile order. Preserve the byte values and relative
+   order of the other registrations. Rotate one key at a time. */
+preferDriver: procedure
+app = 'PM_Font_Drivers'
+if SysIni('USER',app,'ALL:','keys.') <> '' then return 1
+if translate(keys.1) = 'EFONTIFI' then do
+  say 'EFONTIFI is first. Restart OS/2 to activate.'
+  return 0
+end
+plan = ''
+do i = 1 to keys.0
+  k = keys.i
+  if translate(k) = 'EFONTIFI' then iterate
+  v = SysIni('USER',app,k)
+  if v = 'ERROR:' then return 1
+  plan = plan c2x(k) || ':' || c2x(v)
+end
+if SysIni('USER','eFontSmooth.Setup','DriverOrder',strip(plan)) <> '' then return 1
+return rotateDrivers()
+
+rotateDrivers: procedure
+app = 'PM_Font_Drivers'
+plan = SysIni('USER','eFontSmooth.Setup','DriverOrder')
+if plan = 'ERROR:' then return 1
+do i = 1 to words(plan)
+  record = word(plan,i)
+  parse var record keyHex ':' valueHex
+  k = x2c(keyHex)
+  v = SysIni('USER',app,k)
+  if v = 'ERROR:' then v = x2c(valueHex)
+  else do
+    if SysIni('USER',app,k,'DELETE:') <> '' then signal orderFailed
+  end
+  if SysIni('USER',app,k,v) <> '' then signal orderFailed
+end
+if SysIni('USER','eFontSmooth.Setup','DriverOrder','DELETE:') <> '' then signal orderFailed
+say 'EFONTIFI is first. Restart OS/2 to activate.'
+return 0
+orderFailed:
+say 'Could not finish the driver order. Run INSTALL.CMD IFI again to resume.'
+return 1
 
 sameFile: procedure
 parse arg a,b

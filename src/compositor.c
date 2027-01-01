@@ -62,7 +62,7 @@ static Stamp *oldest_used(void)
     for(i=0;i<STAMPS;++i) if(stamps[i].bytes && (!s || stamps[i].age<s->age)) s=&stamps[i];
     return s;
 }
-int efs_compose(HDC dc,LONG left,LONG bottom,LONG width,LONG height,const unsigned char *mask,ULONG color,ULONG flags,unsigned char *bits)
+int efs_compose(HDC dc,LONG left,LONG bottom,LONG width,LONG height,const unsigned char *mask,const unsigned char *ink,ULONG color,ULONG flags,unsigned char *bits)
 {
     LONG stride=(width*3+3)&~3L,x,y,p,index,channel;
     unsigned i,alpha; unsigned long bytes=(unsigned long)stride*height,pels=(unsigned long)width*height,required=bytes*2+pels;
@@ -94,7 +94,7 @@ int efs_compose(HDC dc,LONG left,LONG bottom,LONG width,LONG height,const unsign
         if(s && (!(s->observed_valid) || (flags&CHS_OPAQUE) || memcmp(bits+index,s->observed+index,3))) memcpy(s->base+index,bits+index,3);
         for(channel=0;channel<3;++channel) {
             unsigned background=s?s->base[index+channel]:bits[index+channel];
-            bits[index+channel]=(unsigned char)((((color>>(channel*8))&255)*alpha+background*(255-alpha)+127)/255);
+            bits[index+channel]=(unsigned char)(( (ink?ink[p*3+channel]:((color>>(channel*8))&255))*alpha+background*(255-alpha)+127)/255);
         }
     }
     return 1;

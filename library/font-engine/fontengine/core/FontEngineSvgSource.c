@@ -12,7 +12,9 @@ static int svg_utf8_element_present(const unsigned char *bytes, uint32_t length)
     const unsigned char *scan;
     const unsigned char *valid_start_end;
 
-    if (bytes == 0 || length < 6u)
+    /* A NUL cannot occur in UTF-8 XML. UTF-16 input is decoded before
+       this probe. Reject binary headers before searching the entire font. */
+    if (bytes == 0 || length < 6u || memchr(bytes, 0, length < 16u ? length : 16u) != 0)
         return 0;
     scan = bytes;
     valid_start_end = bytes + (size_t)length - 5u;

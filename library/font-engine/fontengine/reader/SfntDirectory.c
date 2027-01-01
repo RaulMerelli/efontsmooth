@@ -41,38 +41,37 @@ static uint32_t glyph_image_table(uint32_t tag)
     }
 }
 
-int fe_sfnt_directory_parse(const unsigned char *bytes, uint32_t byte_count, uint32_t offset,
-                             SfntDirectory *out_directory)
+int fe_sfnt_directory_records(const unsigned char *header, uint32_t header_length, uint32_t byte_count,
+                              SfntDirectory *out_directory)
 {
-    SfntDirectory parsed;
+    SfntDirectory *parsed = out_directory;
     uint32_t record_offset;
     uint32_t count;
     uint32_t index;
 
-    if (bytes == 0 || out_directory == 0 || !range_is_valid(byte_count, offset, FE_SFNT_HEADER_SIZE)) {
+    if (header == 0 || out_directory == 0 || header_length < FE_SFNT_HEADER_SIZE) {
         return 0;
     }
 
-    count = (uint32_t)read_be16(bytes + offset + 4u);
+    count = (uint32_t)read_be16(header + 4u);
     if (count == 0u || count > FE_SFNT_DIRECTORY_LIMIT ||
-        count > (byte_count - offset - FE_SFNT_HEADER_SIZE) / FE_SFNT_RECORD_SIZE) {
+        count > (header_length - FE_SFNT_HEADER_SIZE) / FE_SFNT_RECORD_SIZE) {
         return 0;
     }
 
-    memset(&parsed, 0, sizeof(parsed));
-    parsed.bytes = bytes;
-    parsed.byte_count = byte_count;
-    parsed.scaler = read_be32(bytes + offset);
-    if (parsed.scaler != 0x00010000u && parsed.scaler != 0x74727565u && parsed.scaler != 0x4f54544fu &&
-        parsed.scaler != 0x74797031u)
+    memset(parsed, 0, sizeof(*parsed));
+    parsed->byte_count = byte_count;
+    parsed->scaler = read_be32(header);
+    if (parsed->scaler != 0x00010000u && parsed->scaler != 0x74727565u && parsed->scaler != 0x4f54544fu &&
+        parsed->scaler != 0x74797031u)
         return 0;
-    parsed.table_count = count;
-    parsed.tags_sorted = 1;
-    record_offset = offset + FE_SFNT_HEADER_SIZE;
+    parsed->table_count = count;
+    parsed->tags_sorted = 1;
+    record_offset = FE_SFNT_HEADER_SIZE;
 
     for (index = 0u; index < count; ++index) {
-        const unsigned char *record = bytes + record_offset + index * FE_SFNT_RECORD_SIZE;
-        SfntTable *table = &parsed.tables[index];
+        const unsigned char *record = header + record_offset + index * FE_SFNT_RECORD_SIZE;
+        SfntTable *table = &parsed->tables[index];
 
         table->tag = read_be32(record);
         table->checksum = read_be32(record + 4u);
@@ -80,20 +79,34 @@ int fe_sfnt_directory_parse(const unsigned char *bytes, uint32_t byte_count, uin
         table->length = read_be32(record + 12u);
         {
             uint32_t slot = tag_slot(table->tag);
-            if (parsed.tag_slots[slot] == 0u)
-                parsed.tag_slots[slot] = (uint16_t)(index + 1u);
+            if (parsed->tag_slots[slot] == 0u)
+                parsed->tag_slots[slot] = (uint16_t)(index + 1u);
         }
-        if (index != 0u && parsed.tables[index - 1u].tag >= table->tag)
-            parsed.tags_sorted = 0;
-        parsed.glyph_image_tables |= glyph_image_table(table->tag);
+        if (index != 0u && parsed->tables[index - 1u].tag >= table->tag)
+            parsed->tags_sorted = 0;
+        parsed->glyph_image_tables |= glyph_image_table(table->tag);
         if (!range_is_valid(byte_count, table->offset, table->length)) {
-            return 0;
-        }
-        if (table->tag == 0x44534947u && !fe_sfnt_dsig_validate(bytes + table->offset, table->length)) {
             return 0;
         }
     }
 
+    return 1;
+}
+
+int fe_sfnt_directory_parse(const unsigned char *bytes, uint32_t byte_count, uint32_t offset,
+                             SfntDirectory *out_directory)
+{
+    SfntDirectory parsed;
+    uint32_t i;
+    if (bytes == 0 || out_directory == 0 || offset > byte_count ||
+        !fe_sfnt_directory_records(bytes + offset, byte_count - offset, byte_count, &parsed))
+        return 0;
+    for (i = 0u; i < parsed.table_count; ++i) {
+        const SfntTable *table = &parsed.tables[i];
+        if (table->tag == 0x44534947u && !fe_sfnt_dsig_validate(bytes + table->offset, table->length))
+            return 0;
+    }
+    parsed.bytes = bytes;
     *out_directory = parsed;
     return 1;
 }

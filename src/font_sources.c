@@ -13,6 +13,7 @@
 #include "font_sources.h"
 #include "codepages.h"
 #include "gre.h"
+#include "named_instance.h"
 #include "fontengine/core/FontEnginePfmCodepage.h"
 #include "fontengine/abi/FontEngineReaderAbi.h"
 
@@ -51,12 +52,31 @@ static int same_name(const unsigned short *wide,const char *native)
     for(i=0;i<32 && native[i];++i) if(fold(wide[i])!=fold(efs_cp850[(unsigned char)native[i]])) return 0;
     return i>0 && (!wide[i] || i==31 || i==32);
 }
+static void catalog_instances(InstalledFace *face,const EfsVariationDirectory *dir)
+{
+    unsigned i,j;
+    char family[NAME_CAP],full[NAME_CAP];
+    EfsCoordinates coords;
+    for(j=0;j<NAME_CAP-1 && face->family[j];++j)
+        family[j]=face->family[j]<128?(char)face->family[j]:'?';
+    family[j]=0;
+    for(i=0;i<dir->instances && i<256;++i) {
+        if(!efs_instance(dir,i,family,full,sizeof(full),&coords)) continue;
+        if(!reserve_face()) break;
+        installed[installed_count]=*face;
+        for(j=0;full[j];++j) installed[installed_count].full[j]=(unsigned char)full[j];
+        installed[installed_count].full[j]=0;
+        for(j=0;j<coords.count;++j) if(coords.axis[j].tag==0x77676874UL)
+            installed[installed_count].weight=(unsigned)(coords.axis[j].value+0.5);
+        ++installed_count;
+    }
+}
 static void sfnt_face(FILE *f,const char *path,unsigned index,unsigned long offset)
 {
     unsigned char head[12],record[16],small[64],*names=0;
     unsigned tables,i,count,storage,j,platform,id,length,position,encoding,rank;
     unsigned ranks[3]={0,0,0};
-    unsigned long name_off=0,name_size=0,os2_off=0,head_off=0;
+    unsigned long name_off=0,name_size=0,os2_off=0,head_off=0,fvar_off=0,fvar_size=0;
     InstalledFace face;
     unsigned short *dest;
     if(!read_at(f,offset,head,12)) return;
@@ -65,6 +85,7 @@ static void sfnt_face(FILE *f,const char *path,unsigned index,unsigned long offs
     for(i=0;i<tables;++i) {
         if(!read_at(f,offset+12+i*16,record,16)) return;
         if(!memcmp(record,"name",4)) { name_off=u32be(record+8); name_size=u32be(record+12); }
+        if(!memcmp(record,"fvar",4)) { fvar_off=u32be(record+8); fvar_size=u32be(record+12); }
         if(!memcmp(record,"OS/2",4)) os2_off=u32be(record+8);
         if(!memcmp(record,"head",4)) head_off=u32be(record+8);
     }
@@ -99,9 +120,16 @@ static void sfnt_face(FILE *f,const char *path,unsigned index,unsigned long offs
         }
         j=id==1?0:id==16?1:2; ranks[j]=rank;
     }
-    free(names);
     if(!face.family[0]) memcpy(face.family,face.legacy,sizeof(face.family));
     if((face.family[0] || face.full[0]) && reserve_face()) installed[installed_count++]=face;
+    if(fvar_off && fvar_size>=16 && fvar_size<=1048576UL) {
+        unsigned char *v=malloc(fvar_size);
+        EfsVariationDirectory dir;
+        memset(&dir,0,sizeof(dir)); dir.names=names; dir.names_size=name_size;
+        if(v && read_at(f,fvar_off,v,fvar_size) && efs_variation_records(v,fvar_size,&dir)) catalog_instances(&face,&dir);
+        free(v);
+    }
+    free(names);
 }
 typedef struct { unsigned char *bytes; uint32_t size; } CatalogSource;
 static FontEngineStatus catalog_count(void *p,uint32_t *n)
@@ -166,8 +194,7 @@ static void container_faces_on_worker(FILE *f,const char *path)
         for(i=0;i<count;++i) {
             InstalledFace face;
             memset(&info,0,sizeof(info)); info.struct_size=sizeof(info); info.version=FONT_ENGINE_ABI_VERSION;
-            if(api->source_face_info(engine,1,i,&info)!=FONT_ENGINE_OK || !(info.flags&FONT_ENGINE_FACE_INFO_OUTLINE) ||
-               (info.flags&(FONT_ENGINE_FACE_INFO_VARIABLE|FONT_ENGINE_FACE_INFO_COLOR))) continue;
+            if(api->source_face_info(engine,1,i,&info)!=FONT_ENGINE_OK || !(info.flags&FONT_ENGINE_FACE_INFO_OUTLINE)) continue;
             memset(&face,0,sizeof(face)); strcpy(face.path,path); face.index=i;
             face.weight=info.weight; face.italic=info.style!=FONT_ENGINE_STYLE_NORMAL;
             if(api->source_face_name(engine,1,i,FONT_ENGINE_NAME_FAMILY,face.family,NAME_CAP-1,&n)!=FONT_ENGINE_OK) continue;
@@ -176,6 +203,11 @@ static void container_faces_on_worker(FILE *f,const char *path)
             fnt_vector_widths(&source,i,&face);
             if(!reserve_face()) break;
             installed[installed_count++]=face;
+            if(info.flags&FONT_ENGINE_FACE_INFO_VARIABLE) {
+                unsigned char *decoded=0; EfsVariationDirectory dir;
+                if(efs_variations(source.bytes,source.size,i,&dir,&decoded)) catalog_instances(&face,&dir);
+                free(decoded);
+            }
         }
     }
     if(engine) api->destroy(engine); free(source.bytes);

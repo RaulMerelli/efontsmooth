@@ -6,7 +6,7 @@ int efs_engine_init(void);
 int efs_engine_work(int (*work)(void *),void *context);
 int efs_engine_select(HDC dc,const FONTMETRICS *metrics,LONG count,const char *text);
 int efs_engine_smoke(const char *logfile);
-int efs_engine_glyph(uint32_t codepoint,double em_size,int bold,FontEngineGlyphImageInfo *info,const unsigned char **pixels,double *advance);
+int efs_engine_glyph(uint32_t codepoint,double em_size,ULONG foreground,FontEngineGlyphImageInfo *info,const unsigned char **pixels,double *advance);
 void efs_engine_begin_run(void);
 extern const FontEngineAbi *efs_api;
 extern FontEngine *efs_engine;

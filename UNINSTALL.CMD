@@ -1,4 +1,4 @@
-/* eFontSmooth 0.1 beta - remove both components, including deferred files. */
+/* eFontSmooth 0.2 beta - remove both components, including deferred files. */
 parse upper arg option
 if option <> '' then do
   say 'Usage: UNINSTALL.CMD'

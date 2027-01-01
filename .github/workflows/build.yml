@@ -76,5 +76,5 @@ jobs:
         run: |
           gh release create "ci-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" efontsmooth.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "eFontSmooth 0.1 beta (build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT})" \
+            --title "eFontSmooth 0.2 beta (build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT})" \
             --notes "Includes desktop smoothing and the optional IFI driver. See README.TXT in the package for installation instructions."

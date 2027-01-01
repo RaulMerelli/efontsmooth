@@ -12,6 +12,95 @@ static uint32_t read_u32_be(const unsigned char *bytes)
            (uint32_t)bytes[3];
 }
 
+void font_engine_copy_sfnt_catalog_face(FontEngineCachedFace *face, const FontEngineSfntInfo *info, uint32_t index)
+{
+    face->family_length = info->family_length;
+    face->style_length = info->style_length;
+    face->full_name_length = info->full_name_length;
+    face->postscript_name_length = info->postscript_name_length;
+    memcpy(face->family, info->family, (size_t)info->family_length * sizeof(uint16_t));
+    memcpy(face->style, info->style, (size_t)info->style_length * sizeof(uint16_t));
+    memcpy(face->full_name, info->full_name, (size_t)info->full_name_length * sizeof(uint16_t));
+    memcpy(face->postscript_name, info->postscript_name,
+           (size_t)info->postscript_name_length * sizeof(uint16_t));
+    face->info.struct_size = (uint32_t)sizeof(FontEngineFaceInfo);
+    face->info.version = FONT_ENGINE_ABI_VERSION;
+    face->info.face_index = index;
+    face->info.flags = 0u;
+    if ((info->flags & FONT_ENGINE_SFNT_INFO_UNICODE) != 0u)
+        face->info.flags |= FONT_ENGINE_FACE_INFO_UNICODE;
+    if ((info->flags & FONT_ENGINE_SFNT_INFO_BITMAP) != 0u)
+        face->info.flags |= FONT_ENGINE_FACE_INFO_BITMAP;
+    if ((info->flags & FONT_ENGINE_SFNT_INFO_OUTLINE) != 0u)
+        face->info.flags |= FONT_ENGINE_FACE_INFO_OUTLINE;
+    if ((info->flags & FONT_ENGINE_SFNT_INFO_COLOR) != 0u)
+        face->info.flags |= FONT_ENGINE_FACE_INFO_COLOR;
+    if ((info->flags & FONT_ENGINE_SFNT_INFO_VARIABLE) != 0u)
+        face->info.flags |= FONT_ENGINE_FACE_INFO_VARIABLE;
+    if ((info->flags & FONT_ENGINE_SFNT_INFO_METADATA_ONLY) != 0u)
+        face->info.flags |= FONT_ENGINE_FACE_INFO_METADATA_ONLY;
+    face->info.weight = info->weight_class;
+    switch (info->width_class) {
+    case 1u:
+        face->info.width = 0.5;
+        break;
+    case 2u:
+        face->info.width = 0.625;
+        break;
+    case 3u:
+        face->info.width = 0.75;
+        break;
+    case 4u:
+        face->info.width = 0.875;
+        break;
+    case 6u:
+        face->info.width = 1.125;
+        break;
+    case 7u:
+        face->info.width = 1.25;
+        break;
+    case 8u:
+        face->info.width = 1.5;
+        break;
+    case 9u:
+        face->info.width = 2.0;
+        break;
+    default:
+        face->info.width = 1.0;
+        break;
+    }
+    if ((info->selection_flags & 0x0200u) != 0u)
+        face->info.style = FONT_ENGINE_STYLE_OBLIQUE;
+    else if ((info->selection_flags & 1u) != 0u || (info->mac_style & 2u) != 0u)
+        face->info.style = FONT_ENGINE_STYLE_ITALIC;
+    else
+        face->info.style = FONT_ENGINE_STYLE_NORMAL;
+    face->info.units_per_em = info->units_per_em;
+    face->info.glyph_count = info->glyph_count;
+    face->info.ascent = info->ascent;
+    face->info.descent = info->descent;
+    face->info.line_gap = info->line_gap;
+    if ((info->selection_flags & 0x0080u) != 0u && info->has_typographic_metrics != 0u) {
+        face->info.ascent = info->typographic_ascent;
+        face->info.descent = info->typographic_descent;
+        face->info.line_gap = info->typographic_line_gap;
+        face->info.flags |= FONT_ENGINE_FACE_INFO_TYPOGRAPHIC_METRICS;
+    } else if (info->has_windows_metrics != 0u &&
+               (info->windows_ascent != 0u || info->windows_descent != 0u)) {
+        face->info.ascent = info->windows_ascent;
+        face->info.descent = info->windows_descent;
+    }
+    face->sfnt_metrics.struct_size = (uint32_t)sizeof(FontEngineMetrics);
+    face->sfnt_metrics.version = FONT_ENGINE_ABI_VERSION;
+    face->sfnt_metrics.x_height = info->x_height;
+    face->sfnt_metrics.cap_height = info->cap_height;
+    face->sfnt_metrics.underline_position = info->underline_position;
+    face->sfnt_metrics.underline_thickness = info->underline_thickness;
+    face->sfnt_metrics.strike_position = info->strike_position;
+    face->sfnt_metrics.strike_thickness = info->strike_thickness;
+    face->has_sfnt_metrics = 1;
+}
+
 FontEngineStatus font_engine_count_sfnt_faces(const unsigned char *bytes, uint32_t byte_count,
                                                      uint32_t *out_count, FontEngineCachedFace **out_faces)
 {
@@ -79,91 +168,7 @@ FontEngineStatus font_engine_count_sfnt_faces(const unsigned char *bytes, uint32
             free(faces);
             return status == FONT_ENGINE_OUT_OF_MEMORY ? status : FONT_ENGINE_INVALID_FONT;
         }
-        faces[index].family_length = info.family_length;
-        faces[index].style_length = info.style_length;
-        faces[index].full_name_length = info.full_name_length;
-        faces[index].postscript_name_length = info.postscript_name_length;
-        memcpy(faces[index].family, info.family, (size_t)info.family_length * sizeof(uint16_t));
-        memcpy(faces[index].style, info.style, (size_t)info.style_length * sizeof(uint16_t));
-        memcpy(faces[index].full_name, info.full_name, (size_t)info.full_name_length * sizeof(uint16_t));
-        memcpy(faces[index].postscript_name, info.postscript_name,
-               (size_t)info.postscript_name_length * sizeof(uint16_t));
-        faces[index].info.struct_size = (uint32_t)sizeof(FontEngineFaceInfo);
-        faces[index].info.version = FONT_ENGINE_ABI_VERSION;
-        faces[index].info.face_index = index;
-        faces[index].info.flags = 0u;
-        if ((info.flags & FONT_ENGINE_SFNT_INFO_UNICODE) != 0u)
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_UNICODE;
-        if ((info.flags & FONT_ENGINE_SFNT_INFO_BITMAP) != 0u)
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_BITMAP;
-        if ((info.flags & FONT_ENGINE_SFNT_INFO_OUTLINE) != 0u)
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_OUTLINE;
-        if ((info.flags & FONT_ENGINE_SFNT_INFO_COLOR) != 0u)
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_COLOR;
-        if ((info.flags & FONT_ENGINE_SFNT_INFO_VARIABLE) != 0u)
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_VARIABLE;
-        if ((info.flags & FONT_ENGINE_SFNT_INFO_METADATA_ONLY) != 0u)
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_METADATA_ONLY;
-        faces[index].info.weight = info.weight_class;
-        switch (info.width_class) {
-        case 1u:
-            faces[index].info.width = 0.5;
-            break;
-        case 2u:
-            faces[index].info.width = 0.625;
-            break;
-        case 3u:
-            faces[index].info.width = 0.75;
-            break;
-        case 4u:
-            faces[index].info.width = 0.875;
-            break;
-        case 6u:
-            faces[index].info.width = 1.125;
-            break;
-        case 7u:
-            faces[index].info.width = 1.25;
-            break;
-        case 8u:
-            faces[index].info.width = 1.5;
-            break;
-        case 9u:
-            faces[index].info.width = 2.0;
-            break;
-        default:
-            faces[index].info.width = 1.0;
-            break;
-        }
-        if ((info.selection_flags & 0x0200u) != 0u)
-            faces[index].info.style = FONT_ENGINE_STYLE_OBLIQUE;
-        else if ((info.selection_flags & 1u) != 0u || (info.mac_style & 2u) != 0u)
-            faces[index].info.style = FONT_ENGINE_STYLE_ITALIC;
-        else
-            faces[index].info.style = FONT_ENGINE_STYLE_NORMAL;
-        faces[index].info.units_per_em = info.units_per_em;
-        faces[index].info.glyph_count = info.glyph_count;
-        faces[index].info.ascent = info.ascent;
-        faces[index].info.descent = info.descent;
-        faces[index].info.line_gap = info.line_gap;
-        if ((info.selection_flags & 0x0080u) != 0u && info.has_typographic_metrics != 0u) {
-            faces[index].info.ascent = info.typographic_ascent;
-            faces[index].info.descent = info.typographic_descent;
-            faces[index].info.line_gap = info.typographic_line_gap;
-            faces[index].info.flags |= FONT_ENGINE_FACE_INFO_TYPOGRAPHIC_METRICS;
-        } else if (info.has_windows_metrics != 0u &&
-                   (info.windows_ascent != 0u || info.windows_descent != 0u)) {
-            faces[index].info.ascent = info.windows_ascent;
-            faces[index].info.descent = info.windows_descent;
-        }
-        faces[index].sfnt_metrics.struct_size = (uint32_t)sizeof(FontEngineMetrics);
-        faces[index].sfnt_metrics.version = FONT_ENGINE_ABI_VERSION;
-        faces[index].sfnt_metrics.x_height = info.x_height;
-        faces[index].sfnt_metrics.cap_height = info.cap_height;
-        faces[index].sfnt_metrics.underline_position = info.underline_position;
-        faces[index].sfnt_metrics.underline_thickness = info.underline_thickness;
-        faces[index].sfnt_metrics.strike_position = info.strike_position;
-        faces[index].sfnt_metrics.strike_thickness = info.strike_thickness;
-        faces[index].has_sfnt_metrics = 1;
+        font_engine_copy_sfnt_catalog_face(faces + index, &info, index);
     }
     *out_count = count;
     *out_faces = faces;

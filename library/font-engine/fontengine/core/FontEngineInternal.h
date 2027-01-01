@@ -35,6 +35,8 @@ struct FontEngine {
     uint32_t source_bytes_capacity;
     uint32_t source_bytes_total;
     FontEngineResolveSourceHandoff *resolve_source_handoff;
+    FontEngineEotView *catalog_eot_view;
+    uint64_t catalog_eot_identity;
 };
 int font_engine_host_abi_valid(const FontEngineHostAbi *host);
 FontEngineStatus font_engine_pfm_family_name(const FontEngineCachedFace *face, uint32_t code_page,
@@ -142,6 +144,7 @@ struct FontEngineFont {
     FontEngineSunNewsInfo sun_news_info;
     FontEngineFzxView *fzx_view;
     FontEngineFzxInfo fzx_info;
+    int latin_plan_ready;
     FontEngineStatus gsub_plan_status;
     FontEngineStatus gpos_plan_status;
     SfntGsubPlan gsub_plan;

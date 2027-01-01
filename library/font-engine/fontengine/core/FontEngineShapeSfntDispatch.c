@@ -1,4 +1,5 @@
 #include "fontengine/core/FontEngineShapeSfnt.h"
+#include "fontengine/reader/SfntOutline.h"
 #include <string.h>
 
 void font_engine_shape_run_request(const FontEngineShapeRequest *source, uint32_t script_tag,
@@ -89,8 +90,8 @@ FontEngineStatus font_engine_shape_sfnt_dispatch(
     FontEngineScriptPlanCacheEntry *script_plan = 0;
     const SfntGsubPlan *gsub_plan = &font->gsub_plan;
     const SfntGposPlan *gpos_plan = &font->gpos_plan;
-    FontEngineStatus gsub_plan_status = font->gsub_plan_status;
-    FontEngineStatus gpos_plan_status = font->gpos_plan_status;
+    FontEngineStatus gsub_plan_status;
+    FontEngineStatus gpos_plan_status;
     FontEngineStatus status;
     if (script_tag != 0x6c61746eu || language_tag != 0u) {
         status = font_engine_script_plan_cache_get(font, script_tag, language_tag, &script_plan);
@@ -100,6 +101,20 @@ FontEngineStatus font_engine_shape_sfnt_dispatch(
         gpos_plan = &script_plan->gpos;
         gsub_plan_status = script_plan->gsub_status;
         gpos_plan_status = script_plan->gpos_status;
+    } else {
+        /* IFI glyph and metric requests never need script layout. Build the
+           default Latin plans only when a caller actually shapes a run. */
+        if (!font->latin_plan_ready && font->sfnt_view != 0) {
+            font->gsub_plan_status = font_engine_sfnt_view_gsub_plan_init(
+                font->sfnt_view, script_tag, language_tag, &font->gsub_plan);
+            font->gpos_plan_status = font_engine_sfnt_view_gpos_plan_init(
+                font->sfnt_view, script_tag, language_tag, &font->gpos_plan);
+            if (font->gpos_plan_status == FONT_ENGINE_OK)
+                font_engine_gpos_plan_set_device_size(font, &font->gpos_plan);
+            font->latin_plan_ready = 1;
+        }
+        gsub_plan_status = font->gsub_plan_status;
+        gpos_plan_status = font->gpos_plan_status;
     }
     return font_engine_shape_sfnt(font, text, text_length, direction, liga_enabled, kerning_enabled,
                                       vertical_kerning_enabled, small_caps_enabled, gsub_plan,

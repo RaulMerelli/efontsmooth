@@ -2,6 +2,7 @@
 #define FONT_ENGINE_FACE_CATALOG_H
 
 #include "fontengine/abi/FontEngineAbi.h"
+#include "fontengine/abi/FontEngineSfntReaderAbi.h"
 #include "fontengine/core/FontEngineSourceKind.h"
 #include "fontengine/core/FontEngineAxisRanges.h"
 
@@ -65,5 +66,18 @@ typedef struct FontEngineFaceCountEntry {
     uint32_t face_count;
     FontEngineCachedFace *faces;
 } FontEngineFaceCountEntry;
+
+/* The IFI owns the source bytes until it destroys the single-source engine.
+   Keep the validated view for the first resolve and transfer ownership once. */
+FontEngineStatus font_engine_catalog_ifi_eot_bytes(FontEngine *engine, uint64_t identity,
+                                                   const unsigned char *bytes, uint32_t length, uint32_t *count);
+/* Use the already decoded EOT payload when reporting metrics to IFI. */
+FontEngineStatus font_engine_resolved_eot_sfnt_info(const FontEngineFont *font, FontEngineSfntInfo *info);
+void font_engine_copy_sfnt_catalog_face(FontEngineCachedFace *face, const FontEngineSfntInfo *info, uint32_t index);
+/* Catalog a known SFNT directly from host memory. The call borrows the bytes
+   only while validating and copying the face metadata. */
+FontEngineStatus font_engine_catalog_sfnt_bytes(FontEngine *engine, uint64_t identity,
+                                                const unsigned char *bytes, uint32_t byte_count,
+                                                uint32_t *out_count);
 
 #endif

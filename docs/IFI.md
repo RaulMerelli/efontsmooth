@@ -6,20 +6,31 @@ paths for these formats:
 
 | Format | Scope |
 | --- | --- |
-| TrueType (`.ttf`) | Static outline faces |
-| OpenType/CFF (`.otf`) | Static CFF1 outline faces |
-| WOFF and WOFF2 | Static TrueType or CFF payloads |
+| TrueType (`.ttf`) | Static outlines and named styles of variable TrueType fonts |
+| OpenType/CFF (`.otf`) | Static CFF1 outlines and named styles of variable CFF2 fonts |
+| WOFF and WOFF2 | TrueType or CFF outlines in a web font container |
 | TTC and OTC | Individual faces in static collections |
 | EOT | Static embedded OpenType payloads |
+| PostScript Type 1 (`.pfa` and `.pfb`) | Standalone outline fonts |
+| OpenType COLR/CPAL | One-bit masks through IFI, intrinsic glyph colors through the smoothing hook |
+| BDF and PCF | Uncompressed X11 bitmap strikes at their native size |
+| PC Screen Font (PSF1 and PSF2) | Use the `.psfu` extension in ArcaOS |
 | Windows FNT and FON | Bitmap strikes and collection resources |
 
 Content recognition and validation use the font engine. Each collection face
 retains its own public family and style names. Internal face identities keep
 selection exact when several faces share a file.
 
-The optional driver exposes static, monochrome faces. It skips faces marked
-as variable or color. CFF2, font-palette conversion, rotated or nonuniform
-bitmap output, and printer output have not been validated.
+The driver exposes the default face and the named instances of a variable font
+as styles in the ArcaOS font dialog. Each instance retains its axis coordinates.
+ArcaOS receives a one-bit glyph mask from the composited alpha channel of
+COLR/CPAL glyphs. The smoothing hook composites their palette colors when it
+can bind the installed outline font. Bitmap-only color fonts are skipped. Rotated or nonuniform
+bitmap output and printer output have not been validated.
+
+PSF files carry no family name. The driver uses the filename stem. On the
+tested ArcaOS system, GPI passed both PSF versions to the driver when named
+`.psfu`. If a console font ends in `.psf`, rename a copy to `.psfu` before loading it.
 
 ## Build and registration
 
@@ -27,7 +38,8 @@ Run `build.cmd ifi` on Windows with the bundled Open Watcom toolchain. The
 result is `dist/efontifi.dll`. The target shares the complete engine source
 inventory, with separate subsystem objects under `_build/ifi`.
 
-The IFI driver is optional. To install it, run `INSTALL.CMD IFI`.
+The IFI driver is optional. Run `INSTALL.CMD IFI` and restart ArcaOS.
+Presentation Manager then tries eFontSmooth first when opening a font.
 
 The adapter links the independent font engine directly. Its source does not
 call a FreeType library. GPI driver precedence still determines which driver
@@ -45,6 +57,12 @@ The subsystem adapter uses GRE's shared allocator and a dedicated stack.
 Catalog handles are allocated dynamically. Names and metrics remain available
 when an idle engine is evicted; opening a context reloads that engine. The
 residency target is eight engines, with active contexts protected from eviction.
+
+For static TrueType collections, the catalog reads the tables needed for names
+and metrics. Opening a face for drawing loads the complete collection. Variable
+collections, CFF collections and faces that need additional metrics use the
+full font engine during cataloging.
+
 The smoothing hook prepares fonts, decodes containers and rasterizes on one
 worker with a dedicated stack. Profile queries, native capture and GPI drawing
 stay on the application thread. This also covers applications with small GUI

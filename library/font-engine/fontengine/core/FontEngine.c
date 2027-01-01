@@ -160,19 +160,29 @@ static void free_cached_faces(FontEngineCachedFace *faces, uint32_t count)
     free(faces);
 }
 
+static void clear_catalog_eot(FontEngine *engine)
+{
+    if (engine->catalog_eot_view != 0) {
+        font_engine_reader_get_abi(FONT_ENGINE_READER_ABI_VERSION)->specialized.eot.close(engine->catalog_eot_view);
+        engine->catalog_eot_view = 0;
+    }
+}
+
 static void clear_face_count_cache(FontEngine *engine)
 {
     uint32_t index;
 
     font_engine_core_clear_resolve_source_handoff(engine->resolve_source_handoff);
+    clear_catalog_eot(engine);
     font_engine_core_clear_source_bytes(engine);
     for (index = 0u; index < engine->face_count_size; ++index)
         free_cached_faces(engine->face_counts[index].faces, engine->face_counts[index].face_count);
     engine->face_count_size = 0u;
 }
 
-FontEngineStatus font_engine_core_source_face_count(FontEngine *engine, uint64_t identity,
-                                                           uint32_t *out_count)
+static FontEngineStatus source_face_count(FontEngine *engine, uint64_t identity,
+                                          const unsigned char *sfnt, uint32_t sfnt_size, const FontEngineEotView *eot,
+                                          uint32_t *out_count)
 {
     uint64_t generation;
     uint32_t index;
@@ -204,6 +214,15 @@ FontEngineStatus font_engine_core_source_face_count(FontEngine *engine, uint64_t
     bytes = 0;
     byte_count = 0;
     faces = 0;
+    if (eot != 0) {
+        reader = font_engine_reader_get_abi(FONT_ENGINE_READER_ABI_VERSION);
+        status = font_engine_eot_view_faces(eot, reader, &count, &faces);
+        goto catalog_ready;
+    }
+    if (sfnt != 0) {
+        status = font_engine_count_sfnt_faces(sfnt, sfnt_size, &count, &faces);
+        goto catalog_ready;
+    }
     status = font_engine_core_read_source(engine, identity, &bytes, &byte_count);
     if (status != FONT_ENGINE_OK)
         return status;
@@ -266,6 +285,7 @@ FontEngineStatus font_engine_core_source_face_count(FontEngine *engine, uint64_t
             }
         }
     }
+catalog_ready:
     if (status != FONT_ENGINE_OK) {
         free(bytes);
         free(faces);
@@ -324,6 +344,43 @@ FontEngineStatus font_engine_core_source_face_count(FontEngine *engine, uint64_t
     if (!font_engine_core_offer_resolve_source_handoff(engine, identity, generation, bytes, byte_count))
         free(bytes);
     return FONT_ENGINE_OK;
+}
+
+FontEngineStatus font_engine_core_source_face_count(FontEngine *engine, uint64_t identity,
+                                                     uint32_t *out_count)
+{
+    return source_face_count(engine, identity, 0, 0u, 0, out_count);
+}
+
+FontEngineStatus font_engine_catalog_ifi_eot_bytes(FontEngine *engine, uint64_t identity,
+                                                   const unsigned char *bytes, uint32_t length, uint32_t *count)
+{
+    const FontEngineReaderAbi *reader = font_engine_reader_get_abi(FONT_ENGINE_READER_ABI_VERSION);
+    FontEngineEotView *view = 0;
+    FontEngineStatus status;
+    if (engine == 0 || reader == 0 || bytes == 0 || count == 0 || identity == 0u)
+        return FONT_ENGINE_INVALID_ARGUMENT;
+    status = reader->specialized.eot.open(bytes, length, &view);
+    if (status != FONT_ENGINE_OK)
+        return status;
+    status = source_face_count(engine, identity, 0, 0u, view, count);
+    if (status == FONT_ENGINE_OK) {
+        clear_catalog_eot(engine);
+        engine->catalog_eot_view = view;
+        engine->catalog_eot_identity = identity;
+    } else {
+        reader->specialized.eot.close(view);
+    }
+    return status;
+}
+
+FontEngineStatus font_engine_catalog_sfnt_bytes(FontEngine *engine, uint64_t identity,
+                                                const unsigned char *bytes, uint32_t byte_count,
+                                                uint32_t *out_count)
+{
+    if (bytes == 0 || byte_count == 0u)
+        return FONT_ENGINE_INVALID_ARGUMENT;
+    return source_face_count(engine, identity, bytes, byte_count, 0, out_count);
 }
 
 FontEngineStatus font_engine_core_source_face_name(FontEngine *engine, uint64_t identity,
@@ -444,6 +501,8 @@ static FontEngine *font_engine_create(const FontEngineHostAbi *host)
     engine->source_bytes_capacity = 0;
     engine->source_bytes_total = 0;
     engine->resolve_source_handoff = 0;
+    engine->catalog_eot_view = 0;
+    engine->catalog_eot_identity = 0;
     return engine;
 }
 
@@ -453,6 +512,7 @@ static void font_engine_destroy(FontEngine *engine)
 
     if (engine == 0)
         return;
+    clear_catalog_eot(engine);
     font_engine_core_clear_source_bytes(engine);
     for (index = 0u; index < engine->face_count_size; ++index)
         free_cached_faces(engine->face_counts[index].faces, engine->face_counts[index].face_count);

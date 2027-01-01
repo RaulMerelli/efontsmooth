@@ -25,9 +25,7 @@ FontEngineStatus font_engine_eot_source_faces(const unsigned char *bytes, uint32
                                                      uint32_t *out_count, FontEngineCachedFace **out_faces)
 {
     FontEngineEotView *view = 0;
-    FontEngineEotInfo info;
     FontEngineStatus status;
-    uint32_t index;
 
     if (out_count == 0 || out_faces == 0)
         return FONT_ENGINE_INVALID_ARGUMENT;
@@ -41,6 +39,19 @@ FontEngineStatus font_engine_eot_source_faces(const unsigned char *bytes, uint32
     status = reader->specialized.eot.open(bytes, byte_count, &view);
     if (status != FONT_ENGINE_OK)
         return status;
+    status = font_engine_eot_view_faces(view, reader, out_count, out_faces);
+    reader->specialized.eot.close(view);
+    return status;
+}
+
+FontEngineStatus font_engine_eot_view_faces(const FontEngineEotView *view, const FontEngineReaderAbi *reader,
+                                               uint32_t *out_count, FontEngineCachedFace **out_faces)
+{
+    FontEngineEotInfo info;
+    FontEngineStatus status;
+    uint32_t index;
+    *out_count = 0u;
+    *out_faces = 0;
     memset(&info, 0, sizeof(info));
     info.struct_size = (uint32_t)sizeof(info);
     info.version = FONT_ENGINE_READER_ABI_VERSION;
@@ -50,7 +61,6 @@ FontEngineStatus font_engine_eot_source_faces(const unsigned char *bytes, uint32
             font_engine_count_sfnt_faces(info.sfnt_bytes, info.sfnt_byte_count, out_count, out_faces);
     else if (status == FONT_ENGINE_OK)
         status = FONT_ENGINE_INVALID_FONT;
-    reader->specialized.eot.close(view);
     if (status != FONT_ENGINE_OK) {
         free(*out_faces);
         *out_faces = 0;
@@ -224,6 +234,17 @@ int font_engine_eot_face_allows_request(const FontEngineCachedFace *face,
     return 0;
 }
 
+FontEngineStatus font_engine_resolved_eot_sfnt_info(const FontEngineFont *font, FontEngineSfntInfo *info)
+{
+    const FontEngineReaderAbi *reader;
+    const FontEngineSfntView *view;
+    if (font == 0 || font->eot_view == 0 || font->sfnt_view == 0)
+        return FONT_ENGINE_UNSUPPORTED;
+    reader = font_engine_reader_get_abi(FONT_ENGINE_READER_ABI_VERSION);
+    view = font->sfnt_default_view != 0 ? font->sfnt_default_view : font->sfnt_view;
+    return reader->sfnt_info(view, info);
+}
+
 FontEngineStatus font_engine_open_eot_sfnt(FontEngine *engine, FontEngineFont *font,
                                                   const FontEngineReaderAbi *reader)
 {
@@ -235,9 +256,14 @@ FontEngineStatus font_engine_open_eot_sfnt(FontEngine *engine, FontEngineFont *f
         reader->specialized.eot.info == 0 || reader->open_sfnt == 0 || reader->close_sfnt == 0 ||
         reader->sfnt_info == 0)
         return FONT_ENGINE_UNSUPPORTED;
-    status = reader->specialized.eot.open(font->source_bytes, font->source_byte_count, &font->eot_view);
-    if (status != FONT_ENGINE_OK)
-        return status;
+    if (engine->catalog_eot_view != 0 && engine->catalog_eot_identity == font->source_identity) {
+        font->eot_view = engine->catalog_eot_view;
+        engine->catalog_eot_view = 0;
+    } else {
+        status = reader->specialized.eot.open(font->source_bytes, font->source_byte_count, &font->eot_view);
+        if (status != FONT_ENGINE_OK)
+            return status;
+    }
     memset(&info, 0, sizeof(info));
     info.struct_size = (uint32_t)sizeof(info);
     info.version = FONT_ENGINE_READER_ABI_VERSION;
@@ -303,14 +329,6 @@ FontEngineStatus font_engine_open_eot_sfnt(FontEngine *engine, FontEngineFont *f
                     eudc_font->sfnt_metrics.strike_position = eudc_info.strike_position;
                     eudc_font->sfnt_metrics.strike_thickness = eudc_info.strike_thickness;
                     eudc_font->has_sfnt_metrics = 1;
-                    eudc_font->gsub_plan_status =
-                        font_engine_sfnt_view_gsub_plan_init(eudc_font->sfnt_view, 0x6c61746eu, 0u,
-                                                                 &eudc_font->gsub_plan);
-                    eudc_font->gpos_plan_status =
-                        font_engine_sfnt_view_gpos_plan_init(eudc_font->sfnt_view, 0x6c61746eu, 0u,
-                                                                 &eudc_font->gpos_plan);
-                    if (eudc_font->gpos_plan_status == FONT_ENGINE_OK)
-                        font_engine_gpos_plan_set_device_size(eudc_font, &eudc_font->gpos_plan);
                     font->eudc_font = eudc_font;
                 } else {
                     if (eudc_font->sfnt_view != 0)

@@ -32,6 +32,10 @@ typedef struct SfntDirectory {
     SfntTable tables[256];
 } SfntDirectory;
 
+/* Parse the header and records, checking table ranges against the full file.
+   The caller supplies and validates payloads separately. */
+int fe_sfnt_directory_records(const unsigned char *header, uint32_t header_length, uint32_t byte_count,
+                              SfntDirectory *out_directory);
 int fe_sfnt_directory_parse(const unsigned char *bytes, uint32_t byte_count, uint32_t offset,
                              SfntDirectory *out_directory);
 const SfntTable *fe_sfnt_directory_find(const SfntDirectory *directory, uint32_t tag);

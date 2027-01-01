@@ -27,7 +27,8 @@ int efs_render_string(HDC dc,PPOINTL start,PRECTL rect,ULONG flags,LONG count,PC
     static double raster_advances[256];
     static BITMAPINFOHEADER2 bitmap;
     LONG dmask,foreground,color;
-    unsigned char *bits,*mask;
+    unsigned char *bits,*mask,*ink=0;
+    int has_color=0;
     LONG i,x,y,stride,left,bottom,em,native_rc;
     LONG bx,by,right,top,width,height,index,pixel_count;
     double raster_em;
@@ -73,8 +74,9 @@ int efs_render_string(HDC dc,PPOINTL start,PRECTL rect,ULONG flags,LONG count,PC
     for(i=0;i<count;++i) {
         code=(unsigned char)text[i];
         code=fm.usCodePage==437?efs_cp437[code]:efs_cp850[code];
-        if(!efs_engine_glyph(code,raster_em,(fm.fsSelection&FM_SEL_BOLD)!=0,&info[i],&coverage[i],&raster_advances[i])) DECLINE(13);
-        if(info[i].pixel_format!=FONT_ENGINE_PIXEL_COVERAGE_A8) DECLINE(14);
+        if(!efs_engine_glyph(code,raster_em,source_rgb,&info[i],&coverage[i],&raster_advances[i])) DECLINE(13);
+        if(info[i].pixel_format==FONT_ENGINE_PIXEL_RGBA8_COLOR) has_color=1;
+        else if(info[i].pixel_format!=FONT_ENGINE_PIXEL_COVERAGE_A8) DECLINE(14);
         if(((info[i].width*3+3)&~3L)*info[i].height>65536) DECLINE(17);
     }
     for(i=0;i<count;++i) {
@@ -103,7 +105,8 @@ int efs_render_string(HDC dc,PPOINTL start,PRECTL rect,ULONG flags,LONG count,PC
     if(width>8192 || height>256) DECLINE(21);
     pixel_count=width*height; stride=(width*3+3)&~3L;
     if(stride*height>2097152L) DECLINE(21);
-    bits=malloc((size_t)(stride*height)); mask=calloc((size_t)pixel_count,1);
+    bits=malloc((size_t)(stride*height)); mask=calloc((size_t)pixel_count,has_color?4:1);
+    if(mask && has_color) ink=mask+pixel_count;
     if(!bits || !mask) { if(bits) free(bits); if(mask) free(mask); DECLINE(15); }
     /* Combine coverage before touching the framebuffer. Reading back already
        blended glyph edges through an indexed color table loses their colors. */
@@ -113,7 +116,19 @@ int efs_render_string(HDC dc,PPOINTL start,PRECTL rect,ULONG flags,LONG count,PC
         for(y=0;y<info[i].height;++y) for(x=0;x<info[i].width;++x) {
             if(bx+x<0 || bx+x>=width || by+y<0 || by+y>=height) continue;
             index=(by+y)*width+bx+x;
-            alpha=coverage[i][(info[i].height-1-y)*info[i].stride+x];
+            {
+                const unsigned char *row=coverage[i]+(info[i].height-1-y)*info[i].stride;
+                const unsigned char *rgba=info[i].pixel_format==FONT_ENGINE_PIXEL_RGBA8_COLOR?row+4*x:0;
+                alpha=rgba?rgba[3]:row[x];
+                if(ink && alpha) {
+                    unsigned c,den=alpha*255+mask[index]*(255-alpha);
+                    for(c=0;c<3;++c) {
+                        unsigned src=rgba?rgba[2-c]:(source_rgb>>(8*c))&255;
+                        unsigned char *dst=ink+3*index+c;
+                        *dst=(unsigned char)((src*alpha*255+*dst*mask[index]*(255-alpha)+den/2)/den);
+                    }
+                }
+            }
             mask[index]=(unsigned char)(alpha+mask[index]-(alpha*mask[index]+127)/255);
         }
     }
@@ -129,7 +144,7 @@ int efs_render_string(HDC dc,PPOINTL start,PRECTL rect,ULONG flags,LONG count,PC
         native_rc=native(dc,start,rect,(flags&~(CHS_VECTOR|CHS_UNDERSCORE|CHS_STRIKEOUT))|CHS_LEAVEPOS,0,(PCH)"",0,attrs,instance,function);
         if(native_rc<=0) { free(bits); free(mask); DECLINE(18); }
     }
-    if(!efs_compose(dc,left,bottom,width,height,mask,source_rgb,flags,bits)) { free(bits); free(mask); DECLINE(22); }
+    if(!efs_compose(dc,left,bottom,width,height,mask,ink,source_rgb,flags,bits)) { free(bits); free(mask); DECLINE(22); }
         memset(&bitmap,0,sizeof(bitmap)); bitmap.cbFix=sizeof(bitmap);
         bitmap.cx=width; bitmap.cy=height; bitmap.cPlanes=1; bitmap.cBitCount=24;
         targets[0].x=left; targets[0].y=bottom;
